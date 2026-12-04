@@ -439,10 +439,11 @@ function greetLines() {
   const t = prefs.title || "Sir";
   return [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`];
 }
-const voiceKey = (text) => `/__voice/${prefs.tVoice}/${prefs.depth}/${prefs.tRate}/${encodeURIComponent(text)}`;
+const voiceKey = (text) => `/__voice/${voiceOverride || prefs.tVoice}/${prefs.depth}/${prefs.tRate}/${encodeURIComponent(text)}`;
 let voiceOverride = "";
-function ttsRequest(text) {
+function ttsRequest(text, ms = 6000) {
   return fetch("/api/tts", {
+    signal: AbortSignal.timeout(ms),
     method: "POST",
     headers: { "Content-Type": "application/json", "x-ultron-key": store.pw },
     body: JSON.stringify({ text, voice: voiceOverride || prefs.tVoice, pitch: voiceOverride ? -6 : Number(prefs.depth), rate: voiceOverride ? 0 : Number(prefs.tRate) }),
@@ -460,6 +461,11 @@ async function prefetchVoice() {
   } catch { /* try again next time */ }
 }
 // Wake the servers while the user is still talking (they nap after a while unused).
+let warmedAt = 0;
+function warmVoice() {
+  if (!prefs.cloudVoice || !navigator.onLine || Date.now() - warmedAt < 120000) return;
+  warmedAt = Date.now(); fetch("/api/tts").catch(() => {});
+}
 function warmUp() {
   if (!store.pw || !navigator.onLine) return;
   fetch("/api/status", { headers: { "x-ultron-key": store.pw } }).catch(() => {});
@@ -480,15 +486,53 @@ function cleanSpeech(text) {
 
 // The laptop's Ultron voice (Microsoft neural voice from /api/tts) + the same metallic effect,
 // built from Web Audio nodes: hollow comb ring, a slightly late second voice, low-end weight, faint ring-mod buzz.
-async function sayCloud(text) {
+// Reply -> short pieces: the first sentence is voiced (and starts playing) while the rest are still being made.
+function speechParts(text) {
+  const sents = text.match(/[^.!?।]+[.!?।]+["')\]]*\s*|[^.!?।]+$/g) || [text];
+  const out = []; let cur = "";
+  for (const raw of sents) {
+    const t = raw.trim(); if (!t) continue;
+    const limit = out.length === 0 ? 110 : 260; // tiny first piece = fast first word
+    if (cur && (cur + " " + t).length > limit) { out.push(cur); cur = t; } else cur = cur ? `${cur} ${t}` : t;
+    if (out.length === 0 && cur.length >= 40) { out.push(cur); cur = ""; }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [text];
+}
+async function voiceAudio(text, ms) {
   let r = null;
   try { r = "caches" in window ? await (await caches.open(VOICE_CACHE)).match(voiceKey(text)) : null; } catch { r = null; }
-  if (!r) r = await ttsRequest(text);
+  if (!r) r = await ttsRequest(text, ms);
   if (!r.ok) throw new Error(`voice ${r.status}`);
+  return r.arrayBuffer();
+}
+let sayGen = 0;
+async function sayCloud(text) {
+  const gen = ++sayGen;
   const ctx = audioCtx();
   if (ctx.state !== "running") { try { await Promise.race([ctx.resume(), new Promise((z) => setTimeout(z, 600))]); } catch { /* checked below */ } }
   if (ctx.state !== "running") throw new Error("audio blocked");
-  const buf = await ctx.decodeAudioData(await r.arrayBuffer());
+  const parts = speechParts(text);
+  const jobs = [];
+  const get = (i) => (jobs[i] ||= voiceAudio(parts[i], i === 0 ? 4000 : 6000).then((ab) => ctx.decodeAudioData(ab)));
+  get(0); if (parts[1]) get(1);
+  const t0 = performance.now();
+  for (let i = 0; i < parts.length; i++) {
+    let buf;
+    try { buf = await get(i); }
+    catch (e) {
+      if (i === 0) throw e; // nothing said yet: phone voice says it all
+      if (gen === sayGen) await sayDevice(parts.slice(i).join(" ")); // cloud stalled mid-reply: finish in the phone voice
+      return;
+    }
+    if (gen !== sayGen) return; // stopped
+    if (i === 0) logEvent(`voice: first words after ${Math.round(performance.now() - t0)} ms`);
+    if (parts[i + 2]) get(i + 2); // stay two pieces ahead
+    await playVoice(ctx, buf);
+    if (gen !== sayGen) return;
+  }
+}
+function playVoice(ctx, buf) {
   const k = Number(prefs.fx) || 0;
   const src = ctx.createBufferSource(); src.buffer = buf;
   const mix = ctx.createGain(); mix.gain.value = 1 / (1 + 0.75 * k);
@@ -580,6 +624,7 @@ function rejectHeard(text) {
 }
 
 function stopSpeaking() {
+  sayGen++;
   NATIVE?.stopSpeak?.(); if (window.__ultronSpoken) window.__ultronSpoken();
   if (cloudSrc) { try { cloudSrc.stop(); } catch { /* ended */ } cloudSrc = null; }
   if ("speechSynthesis" in window) speechSynthesis.cancel();
@@ -670,6 +715,7 @@ async function ask(text) {
   $("input").value = "";
   if (awake()) touch();
   busy = true; stopListening();
+  warmVoice(); // the voice server wakes while Gemini thinks
   setState("thinking", "PROCESSING", text); typing(true); buzz(8);
   const history = store.history.slice(-(Number(prefs.context) || 12));
   try {
