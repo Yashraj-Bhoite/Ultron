@@ -24,6 +24,8 @@ import android.webkit.JavascriptInterface
 import android.widget.FrameLayout
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebChromeClient
+import android.webkit.PermissionRequest
 import android.webkit.WebViewClient
 import org.json.JSONObject
 
@@ -40,6 +42,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var web: WebView
+    private var pendingCam: PermissionRequest? = null
     private val main = Handler(Looper.getMainLooper())
     private var stt: SpeechRecognizer? = null
     private var pageReady = false
@@ -77,6 +80,17 @@ class MainActivity : Activity() {
             userAgentString = "$userAgentString UltronApp/${BuildConfigCompat.version(this@MainActivity)}"
         }
         web.addJavascriptInterface(Bridge(), "UltronNative")
+        // Camera vision: the page's viewfinder asks for the camera; grant it once Android permission is given.
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(req: PermissionRequest) {
+                main.post {
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE !in req.resources) { req.deny(); return@post }
+                    if (checkSelfPermission(Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                    } else { pendingCam = req; requestPermissions(arrayOf(Manifest.permission.CAMERA), 7) }
+                }
+            }
+        }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 if (req.url.host == HOST) return false
@@ -182,6 +196,8 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        if (code == 7) { val r = pendingCam; pendingCam = null
+            if (r != null) { if (res.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) r.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else r.deny() } }
         super.onRequestPermissionsResult(code, perms, res)
         if (code == 1 && hasMic()) askBatteryOnce()
         if (wakeWanted() && hasMic()) WakeService.start(this)
@@ -371,6 +387,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun apps(): String = onMain { PhoneActions.appsJson(this@MainActivity) } ?: "[]"
         @JavascriptInterface fun openApp(name: String): String = onMain { PhoneActions.openApp(this@MainActivity, name) } ?: ""
         /** Calls, texts, alarms, timers, navigation, torch, volume, music, camera, settings (see PhoneActions). */
+        @JavascriptInterface fun replyNotification(app: String, to: String, text: String): String = NotifyService.reply(this@MainActivity, app, to, text)
         @JavascriptInterface fun action(json: String): String = onMain { PhoneActions.run(this@MainActivity, json) } ?: "!Phone busy, try again."
         /** The app password + voice choices, so call announcements can use Ultron's voice even when the app is closed. */
         @JavascriptInterface fun setAuth(key: String) { prefs.edit().putString("auth", key).apply() }

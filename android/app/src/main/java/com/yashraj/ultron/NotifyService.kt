@@ -1,6 +1,8 @@
 package com.yashraj.ultron
 
 import android.app.Notification
+import android.app.RemoteInput
+import android.content.Intent
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
@@ -24,6 +26,29 @@ class NotifyService : NotificationListenerService() {
         private const val DAY = 24 * 60 * 60 * 1000L
         private val items = ArrayDeque<Item>()
         private val labels = HashMap<String, String>()
+        /** Reply buttons (WhatsApp/Telegram/Messages "Reply") per conversation, newest last. Memory only. */
+        private val replies = LinkedHashMap<String, Triple<String, String, Notification.Action>>() // key -> (app, title, action)
+
+        private fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), "").trim()
+
+        /** Send a reply through the chat app's own notification reply box (no app opening, works locked). */
+        @Synchronized fun reply(ctx: Context, app: String, to: String, text: String): String {
+            if (!enabled(ctx)) return "!Turn on notification access for Ultron first (Settings, Advanced)."
+            val want = norm(to); val wantApp = norm(app)
+            if (want.isBlank() || text.isBlank()) return "!Who should I reply to?"
+            val cands = replies.entries.reversed().filter { (_, v) -> wantApp.isBlank() || norm(v.first).contains(wantApp) || wantApp.contains(norm(v.first)) }
+            val hit = cands.firstOrNull { norm(it.value.second) == want }
+                ?: cands.firstOrNull { norm(it.value.second).contains(want) || want.contains(norm(it.value.second)) }
+                ?: cands.firstOrNull { norm(it.value.second).split(" ").any { w -> w.length > 2 && want.split(" ").contains(w) } }
+                ?: return "!I don't see a recent message from $to that I can reply to. I can only reply to chats that are still in your notifications."
+            val act = hit.value.third
+            val inputs = act.remoteInputs ?: return "!That chat can't be replied to from the notification."
+            val data = Intent(); val b = Bundle()
+            for (ri in inputs) b.putCharSequence(ri.resultKey, text)
+            RemoteInput.addResultsToIntent(inputs, data, b)
+            return try { act.actionIntent.send(ctx, 0, data); "Sent to ${hit.value.second} on ${hit.value.first}." }
+            catch (e: Exception) { "!The reply didn't go through. Open the chat and try again." }
+        }
 
         fun enabled(ctx: Context): Boolean {
             val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: return false
@@ -67,6 +92,12 @@ class NotifyService : NotificationListenerService() {
         val text = messages(x) ?: (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         if (title.isBlank() && text.isBlank()) return
         add(Item(sbn.key, sbn.packageName, label(sbn.packageName), title.take(120), text.take(600), sbn.postTime))
+        n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }?.let { act ->
+            synchronized(Companion) {
+                replies.remove(sbn.key); replies[sbn.key] = Triple(label(sbn.packageName), title.take(120), act)
+                while (replies.size > 60) replies.remove(replies.keys.first())
+            }
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {

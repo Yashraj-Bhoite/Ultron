@@ -18,6 +18,10 @@ import edge_tts
 VOICES = {
     "en-US-ChristopherNeural", "en-US-GuyNeural", "en-US-EricNeural", "en-US-RogerNeural", "en-US-SteffanNeural",
     "en-GB-RyanNeural", "en-GB-ThomasNeural", "en-IN-PrabhatNeural", "hi-IN-MadhurNeural",
+    # translator voices (male, Indian + common languages)
+    "mr-IN-ManoharNeural", "gu-IN-NiranjanNeural", "ta-IN-ValluvarNeural", "te-IN-MohanNeural", "kn-IN-GaganNeural",
+    "ml-IN-MidhunNeural", "bn-IN-BashkarNeural", "ur-IN-SalmanNeural", "es-ES-AlvaroNeural", "fr-FR-HenriNeural",
+    "de-DE-ConradNeural", "ar-SA-HamedNeural", "ja-JP-KeitaNeural", "zh-CN-YunxiNeural",
 }
 DEFAULT = "en-US-ChristopherNeural"
 

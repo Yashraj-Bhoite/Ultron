@@ -295,6 +295,78 @@ async function songFlow() {
   if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
 }
 
+// ---------------- camera vision ----------------
+async function lookFlow(question) {
+  if (busy) return;
+  busy = true; stopListening(); stopSpeaking(); NATIVE?.keepOn?.(true); if (awake()) touch();
+  const box = $("cam"), video = $("camVideo");
+  let stream = null, reply;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
+    video.srcObject = stream; box.hidden = false; await video.play();
+    for (let i = 3; i > 0; i--) { $("camCount").textContent = i; setState("listening", "LOOKING", "Hold steady…"); await new Promise((z) => setTimeout(z, 800)); }
+    $("camCount").textContent = "";
+    const w = Math.min(1024, video.videoWidth || 1024), h = Math.round(w * ((video.videoHeight || 768) / (video.videoWidth || 1024)));
+    const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(video, 0, 0, w, h);
+    const image = c.toDataURL("image/jpeg", 0.72).split(",")[1];
+    box.classList.add("snap");
+    setState("thinking", "ANALYSING", question || "What is this?"); typing(true);
+    const out = await api("/api/vision", { image, question, lang: prefs.lang === "hindi" ? "hindi" : "english" });
+    reply = out.reply || "I couldn't make that out.";
+  } catch (e) {
+    reply = /Permission|NotAllowed/i.test(e.name + e.message) ? "I need camera permission. Allow the camera for Ultron and ask again." : (e.message || "The camera didn't open.");
+  } finally {
+    typing(false); stream?.getTracks().forEach((t) => t.stop()); video.srcObject = null;
+    box.hidden = true; box.classList.remove("snap");
+  }
+  store.history = [...store.history, { role: "user", text: question || "What is this?" }, { role: "model", text: reply }];
+  add("model", reply, { animate: true }); logEvent(`vision: ${reply.slice(0, 50)}`);
+  busy = false;
+  await say(reply);
+  if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+}
+$("camClose")?.addEventListener("click", () => { $("cam").hidden = true; });
+
+// ---------------- live translator ----------------
+const LOCALES = { en: "en-IN", hi: "hi-IN", mr: "mr-IN", gu: "gu-IN", ta: "ta-IN", te: "te-IN", kn: "kn-IN", ml: "ml-IN", bn: "bn-IN", ur: "ur-IN",
+  es: "es-ES", fr: "fr-FR", de: "de-DE", ar: "ar-SA", ja: "ja-JP", zh: "zh-CN" };
+const TVOICES = { hi: "hi-IN-MadhurNeural", mr: "mr-IN-ManoharNeural", gu: "gu-IN-NiranjanNeural", ta: "ta-IN-ValluvarNeural", te: "te-IN-MohanNeural",
+  kn: "kn-IN-GaganNeural", ml: "ml-IN-MidhunNeural", bn: "bn-IN-BashkarNeural", ur: "ur-IN-SalmanNeural", es: "es-ES-AlvaroNeural", fr: "fr-FR-HenriNeural",
+  de: "de-DE-ConradNeural", ar: "ar-SA-HamedNeural", ja: "ja-JP-KeitaNeural", zh: "zh-CN-YunxiNeural" };
+let translator = null;
+function startTranslator(t) {
+  const a = LOCALES[t.a] ? t.a : "hi", b = LOCALES[t.b] ? t.b : "en";
+  translator = { a, b, rec: a === "en" ? LOCALES[b] : LOCALES[a] };
+  document.body.classList.add("translating");
+  $("stateLabel").textContent = `TRANSLATOR · ${a.toUpperCase()} ⇄ ${b.toUpperCase()}`;
+  logEvent(`translator: ${a} <-> ${b}`);
+  if (awake()) touch();
+  if (NATIVE) setTimeout(() => listen(false), 250);
+}
+function stopTranslator() {
+  translator = null; document.body.classList.remove("translating"); logEvent("translator: off");
+}
+async function translateTurn(text) {
+  if (/\b(stop|end|exit|band karo|ruko)\b.*(translat|anuvad)|^(stop|exit|band karo)$/i.test(text)) {
+    stopTranslator(); add("user", text); const m = "Translator off."; add("model", m); await say(m);
+    if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+    return;
+  }
+  add("user", text); busy = true; stopListening(); if (awake()) touch();
+  setState("thinking", "TRANSLATING", text);
+  let out;
+  try { out = await api("/api/translate", { text, from: translator.a, to: translator.b }); }
+  catch (e) { out = { error: e.message }; }
+  busy = false;
+  if (out.error || !out.text) { add("model", out.error || "I couldn't translate that.", { err: true }); }
+  else {
+    add("model", out.text, { meta: `→ ${String(out.to).toUpperCase()}` });
+    voiceOverride = TVOICES[out.to] || "";
+    try { await say(out.text); } finally { voiceOverride = ""; }
+  }
+  if (translator && awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+}
+
 function playLastSong(text) {
   const s = lastSong; lastSong = null;
   if (s.miss) { runAction({ native: { type: "songsearch" } }); return true; }
@@ -305,6 +377,15 @@ function playLastSong(text) {
 
 function runAction(a) {
   if (a.song) return void songFlow();
+  if (a.camera) return void lookFlow(a.question);
+  if (a.translate) return void startTranslator(a.translate);
+  if (a.native?.type === "reply") {
+    if (!NATIVE?.replyNotification) return toast("Replying works in the Ultron Android app (v17+)");
+    const r = String(NATIVE.replyNotification(a.native.app || "", a.native.to || "", a.native.text || ""));
+    const msg = r.startsWith("!") ? r.slice(1) : r;
+    add("model", msg, { err: r.startsWith("!") }); say(msg); logEvent(`reply: ${msg.slice(0, 60)}`);
+    return;
+  }
   if (a.app) {
     if (!NATIVE) return toast("Opening phone apps works in the Ultron Android app");
     const got = NATIVE.openApp(a.app);
@@ -357,11 +438,12 @@ function greetLines() {
   return [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`];
 }
 const voiceKey = (text) => `/__voice/${prefs.tVoice}/${prefs.depth}/${prefs.tRate}/${encodeURIComponent(text)}`;
+let voiceOverride = "";
 function ttsRequest(text) {
   return fetch("/api/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-ultron-key": store.pw },
-    body: JSON.stringify({ text, voice: prefs.tVoice, pitch: Number(prefs.depth), rate: Number(prefs.tRate) }),
+    body: JSON.stringify({ text, voice: voiceOverride || prefs.tVoice, pitch: voiceOverride ? -6 : Number(prefs.depth), rate: voiceOverride ? 0 : Number(prefs.tRate) }),
   });
 }
 async function prefetchVoice() {
@@ -507,6 +589,7 @@ const awake = () => Date.now() < awakeUntil;
 function touch() { awakeUntil = Date.now() + Math.max(60, Number(prefs.follow) || 60) * 1000; }
 function wakeSession() { const was = awake(); touch(); NATIVE?.keepOn?.(true); return was; }
 function sleepSession(silent = false) {
+  if (translator) stopTranslator();
   awakeUntil = 0; nativeTurn = false;
   NATIVE?.keepOn?.(false);
   if (!silent) chime("sleep");
@@ -549,6 +632,7 @@ async function ask(text) {
   text = text.trim();
   if (!text || busy) return;
   if (!store.pw) { openSettings("general"); toast("Enter your app password first"); return; }
+  if (translator) return translateTurn(text);
   if (SONG_RE.test(text)) { add("user", text); return songFlow(); }
   if (lastSong && Date.now() - lastSong.at < 120000 && /^(yes|yeah|yep|haan|ha|sure|ok(ay)?|play|chala|bajao)\b/i.test(text)) {
     add("user", text);
@@ -578,8 +662,9 @@ async function ask(text) {
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
     if (out.model) { diag.model = out.model; diag.ms = `${(out.ms / 1000).toFixed(1)} s`; diag.tools = (out.tools || []).join(", ") || "none"; }
     add("model", out.reply, { err: out.error, animate: true, meta: out.model ? `${out.model} · ${diag.ms}` : "" });
+    const after = (out.actions || []).filter((a) => a.camera || a.translate);
     const later = (out.actions || []).filter((a) => a.leave);
-    for (const a of (out.actions || []).filter((x) => !x.leave)) runAction(a);
+    for (const a of (out.actions || []).filter((x) => !x.leave && !x.camera && !x.translate)) runAction(a);
     if (out.confirm) showConfirm(out.confirm);
     if (awake()) touch();
     busy = false;
@@ -588,6 +673,7 @@ async function ask(text) {
     $("caption").textContent = out.reply.slice(0, 160) + (out.reply.length > 160 ? "…" : "");
     nativeTurn = false;
     await say(out.reply);
+    if (after.length) { busy = false; after.forEach(runAction); return; } // camera / translator take over the turn
     if (later.length) { later.forEach(runAction); if (NATIVE) { sleepSession(true); NATIVE.idle(); } return; } // went to another app
     if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
   } catch (e) {
@@ -632,7 +718,7 @@ function listen(continuous) {
     recActive = true; nativeTurn = true;
     logEvent("listening");
     setState("listening", "LISTENING", "Listening…");
-    NATIVE.listen(prefs.recLang);
+    NATIVE.listen(translator ? translator.rec : prefs.recLang);
     return;
   }
   if (!SR) { toast("Voice needs Chrome on Android. You can type instead."); return; }

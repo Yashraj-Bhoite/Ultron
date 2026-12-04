@@ -52,6 +52,13 @@
 
   <section id="feed" class="feed" aria-live="polite"></section>
 
+  <div id="cam" class="cam" hidden>
+    <video id="camVideo" playsinline muted></video>
+    <div class="cam-frame"><i></i><i></i><i></i><i></i></div>
+    <div id="camCount" class="cam-count"></div>
+    <button id="camClose" class="cam-close" aria-label="Close camera">✕</button>
+  </div>
+
   <div id="confirm" class="confirm" hidden>
     <div class="confirm-head"><span class="warn">⚠</span> AUTHORISATION REQUIRED</div>
     <p id="confirmText"></p>

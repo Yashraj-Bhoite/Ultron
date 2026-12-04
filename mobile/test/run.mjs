@@ -130,4 +130,51 @@ assert.equal(songReq.generationConfig.responseMimeType, "application/json");
 script = [text('{"title":"","artist":"","confidence":0,"lyrics_heard":""}')];
 r = await run(song, { audio: "A".repeat(5000) });
 assert.equal(r.body.found, false);
+// ---- batch 1: live search, lists, reminders, hands-free reply, camera, translator ----
+script = [call({ name: "web_search", args: { query: "india score today" } }), text("India 287 for 4."), text("India are 287 for 4, sir.")];
+r = await run(chat, { message: "what's the india score" });
+const grounded = calls.filter((c) => c.url.includes("generativelanguage") && c.opts.body?.includes("googleSearch"));
+assert.equal(grounded.length, 1, "search uses Google Search grounding");
+assert.match(r.body.reply, /287/);
+
+script = [call({ name: "list_add", args: { list: "Shopping", items: ["milk", "eggs"] } }), text("Added.")];
+await run(chat, { message: "add milk and eggs to my shopping list" });
+script = [call({ name: "list_remove", args: { list: "shopping", item: "milk" } }), call({ name: "list_show", args: { list: "shopping" } }), text("Just eggs.")];
+await run(chat, { message: "remove milk and show my shopping list" });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.deepEqual(last.contents.at(-1).parts[0].functionResponse.response.result.lists, { shopping: ["eggs"] });
+script = [call({ name: "list_clear", args: { list: "shopping" } }), text("ok")];
+await run(chat, { message: "what's on my shopping list" });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.match(JSON.stringify(last.contents.at(-1)), /Only clear/);
+
+script = [call({ name: "set_reminder", args: { text: "Call mom", time: "18:30" } }), text("Set.")];
+r = await run(chat, { message: "remind me to call mom at 6:30 pm", phone: { app: true } });
+assert.deepEqual(r.body.actions[0].native, { type: "alarm", hour: 18, minute: 30, label: "Call mom" });
+script = [call({ name: "set_reminder", args: { text: "Tea", minutes: 10 } }), text("Set.")];
+r = await run(chat, { message: "remind me about tea in 10 minutes", phone: { app: true } });
+assert.equal(r.body.actions[0].native.seconds, 600);
+
+script = [call({ name: "reply_message", args: { app: "WhatsApp", to: "Rahul", text: "On my way" } }), text("Shall I send it?")];
+r = await run(chat, { message: "reply to rahul on my way", phone: { app: true } });
+assert.ok(r.body.confirm?.id, "reply needs approval"); assert.ok(!r.body.actions?.length, "nothing sent before approval");
+r = await run(confirm, { id: r.body.confirm.id, ok: true });
+assert.deepEqual(r.body.actions[0].native, { type: "reply", app: "WhatsApp", to: "Rahul", text: "On my way" });
+
+script = [call({ name: "look", args: { question: "what's the total on this bill" } }), text("Show me.")];
+r = await run(chat, { message: "read this bill" });
+assert.equal(r.body.actions[0].camera, true);
+script = [call({ name: "translator", args: { from: "mr", to: "en" } }), text("Go ahead.")];
+r = await run(chat, { message: "translate marathi to english" });
+assert.deepEqual(r.body.actions[0].translate, { a: "mr", b: "en" });
+
+const vision = (await import("../api/vision.js")).default;
+script = [text("Total is 1,240 rupees, due 10 December.")];
+r = await run(vision, { image: "x".repeat(2000), question: "total?" });
+assert.match(r.body.reply, /1,240/);
+const translate = (await import("../api/translate.js")).default;
+script = [text('{"to":"en","text":"Where is the station?"}')];
+r = await run(translate, { text: "station kuthe aahe", from: "mr", to: "en" });
+assert.deepEqual(r.body, { text: "Where is the station?", to: "en" });
+
 console.log("ultron mobile tests ok");

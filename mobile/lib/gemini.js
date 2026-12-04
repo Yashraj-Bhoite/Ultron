@@ -61,12 +61,12 @@ async function callModel(model, body, signal) {
  * Ask the best model; if it hasn't answered in 3.5 s, also ask the next one and use whichever
  * answers first (Gemini's free servers are sometimes overloaded). Busy models are avoided for 5 min.
  */
-export async function generate({ contents, system = "", tools = [], brain = "auto", config = {} }) {
+export async function generate({ contents, system = "", tools = [], brain = "auto", config = {}, rawTools = null }) {
   if (!geminiReady()) throw new Error("GEMINI_API_KEY is missing in Vercel settings.");
   const body = JSON.stringify({
     contents,
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
-    ...(tools.length ? { tools: [{ functionDeclarations: tools }] } : {}),
+    ...(rawTools ? { tools: rawTools } : tools.length ? { tools: [{ functionDeclarations: tools }] } : {}),
     generationConfig: { temperature: 0.4, maxOutputTokens: 1024, ...config },
   });
   const now = Date.now();
@@ -104,4 +104,13 @@ export async function generate({ contents, system = "", tools = [], brain = "aut
     };
     launch();
   });
+}
+
+/** Live answer from Google Search (news, scores, weather, prices...). */
+export async function searchAnswer(query) {
+  const { content } = await generate({
+    contents: [{ role: "user", parts: [{ text: `Answer from a live Google search, briefly (2-4 sentences, spoken style, include key numbers and dates). Question: ${query}` }] }],
+    rawTools: [{ googleSearch: {} }],
+  });
+  return content.parts.map((p) => p.text || "").join("").trim();
 }
