@@ -26,8 +26,13 @@ jobs:
       - name: Reuse Ultron's signing key (so updates install over the old app)
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: ultron-signing-key-v1
+          path: ~/ultron-signing
+          key: ultron-signing-key-v2
+      - name: Create the signing key once (kept only in GitHub's cache, never in the repo)
+        run: |
+          mkdir -p ~/ultron-signing
+          [ -f ~/ultron-signing/ultron.keystore ] || keytool -genkeypair -keystore ~/ultron-signing/ultron.keystore \
+            -alias ultron -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Ultron"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"

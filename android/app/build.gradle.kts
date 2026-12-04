@@ -18,11 +18,21 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") } // Pixel phones
     }
 
+    val keyFile = file("${System.getProperty("user.home")}/ultron-signing/ultron.keystore")
+    signingConfigs {
+        create("ultron") {
+            storeFile = keyFile
+            storePassword = "android"
+            keyAlias = "ultron"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the build machine's own key (kept in GitHub's build cache, never in the repo).
-            signingConfig = signingConfigs.getByName("debug")
+            // Key made once on GitHub's build machine and kept in its cache (never in the repo).
+            signingConfig = signingConfigs.getByName(if (keyFile.exists()) "ultron" else "debug")
         }
     }
     compileOptions {
