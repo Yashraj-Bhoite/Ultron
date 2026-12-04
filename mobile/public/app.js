@@ -203,6 +203,25 @@ function addAction(url) {
   b.onclick = () => openUrl(url, true);
   $("feed").appendChild(b); $("feed").scrollTop = $("feed").scrollHeight;
 }
+function runAction(a) {
+  if (a.app) {
+    if (!NATIVE) return toast("Opening phone apps works in the Ultron Android app");
+    const got = NATIVE.openApp(a.app);
+    if (!got) { add("model", `I couldn't find an app called "${a.app}" on this phone.`, { err: true }); }
+    return;
+  }
+  if (a.native) {
+    if (NATIVE) {
+      const r = String(NATIVE.action(JSON.stringify(a.native)) || "");
+      if (r.startsWith("!")) { add("model", r.slice(1), { err: true }); say(r.slice(1)); }
+      return;
+    }
+    if (a.native.type === "navigate") return void openUrl(`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(a.native.place)}`, true);
+    return toast("That works in the Ultron Android app");
+  }
+  if (a.open && !openUrl(a.open)) addAction(a.open);
+}
+
 function openUrl(url, fromTap = false) {
   if (NATIVE) { NATIVE.open(url); return true; }
   if (url.startsWith("tel:")) { location.href = url; return true; }
@@ -389,17 +408,18 @@ async function ask(text) {
   const history = store.history.slice(-(Number(prefs.context) || 12));
   try {
     // Phone notifications go to Ultron only when the request is about messages or updates.
-    let phone = null;
+    let phone = NATIVE ? { app: true } : null;
     if (NATIVE && /\b(notif|whats ?app|message|msg|chat|dm|insta|instagram|youtube|update|new|brief|missed|reply|replied|anyone|anything)/i.test(text)) {
       let list = null; try { list = JSON.parse(NATIVE.notifications(1440)); } catch { list = null; }
-      phone = { app: true, notifications: list };
+      phone.notifications = list;
     }
     const out = await api("/api/chat", { message: text, history, phone, prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title } });
     typing(false);
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
     if (out.model) { diag.model = out.model; diag.ms = `${(out.ms / 1000).toFixed(1)} s`; diag.tools = (out.tools || []).join(", ") || "none"; }
     add("model", out.reply, { err: out.error, animate: true, meta: out.model ? `${out.model} · ${diag.ms}` : "" });
-    for (const a of out.actions || []) if (a.open && !openUrl(a.open)) addAction(a.open);
+    const later = (out.actions || []).filter((a) => a.leave);
+    for (const a of (out.actions || []).filter((x) => !x.leave)) runAction(a);
     if (out.confirm) showConfirm(out.confirm);
     if (awake()) touch();
     busy = false;
@@ -407,6 +427,7 @@ async function ask(text) {
     $("caption").textContent = out.reply.slice(0, 160) + (out.reply.length > 160 ? "…" : "");
     nativeTurn = false;
     await say(out.reply);
+    if (later.length) { later.forEach(runAction); if (NATIVE) { sleepSession(true); NATIVE.idle(); } return; } // went to another app
     if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
   } catch (e) {
     typing(false);
@@ -429,6 +450,7 @@ async function decide(ok, silent = false) {
   try {
     const out = await api("/api/confirm", { id: p.id, ok });
     if (!silent) { add("model", out.reply, { animate: true }); chime(ok ? "done" : "error"); await say(out.reply); }
+    (out.actions || []).forEach(runAction);
   } catch (e) { add("model", e.message, { err: true }); }
 }
 $("confirmYes").onclick = () => decide(true);
@@ -718,6 +740,7 @@ function renderNative() {
     row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
     row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube, calls", "notify") +
+    row(s.phone, "Contacts, calls & SMS", "Call or text anyone by name", "phone") +
     row(/listening|paused/.test(s.wake), "Wake word", s.wake, "permissions");
   $$("[data-setup]", card).forEach((b) => (b.onclick = () => NATIVE.setup(b.dataset.setup)));
   const ct = $("callsToggle"); if (ct) { ct.checked = s.calls !== false; ct.onchange = () => NATIVE.setCalls(ct.checked); }

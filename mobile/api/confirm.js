@@ -5,5 +5,6 @@ export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
   if (!authorized(req, res)) return;
   const { id = "", ok = false } = await body(req);
-  send(res, 200, { reply: await confirmAction(String(id), ok === true) });
+  const out = await confirmAction(String(id), ok === true);
+  send(res, 200, typeof out === "string" ? { reply: out } : out);
 }

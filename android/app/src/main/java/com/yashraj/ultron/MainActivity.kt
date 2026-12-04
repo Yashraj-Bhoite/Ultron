@@ -133,6 +133,7 @@ class MainActivity : Activity() {
             "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             "permissions" -> { askBasics(); return }
+            "phone" -> { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS), 3); return }
             "notify" -> if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, android.content.ComponentName(this, NotifyService::class.java).flattenToString())
                 else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
@@ -185,6 +186,16 @@ class MainActivity : Activity() {
         r.startListening(i)
     }
 
+    /** Run on the UI thread and wait briefly for the answer (JS bridge calls arrive on a background thread). */
+    private fun <T> onMain(block: () -> T): T? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        var out: T? = null
+        val done = java.util.concurrent.CountDownLatch(1)
+        main.post { try { out = block() } catch (_: Exception) { } finally { done.countDown() } }
+        done.await(4, java.util.concurrent.TimeUnit.SECONDS)
+        return out
+    }
+
     private fun js(code: String) = main.post { if (::web.isInitialized) web.evaluateJavascript(code, null) }
 
     // ---- window.UltronNative ------------------------------------------------------------
@@ -216,6 +227,11 @@ class MainActivity : Activity() {
         @JavascriptInterface fun keepOn(on: Boolean) {
             main.post { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         }
+        /** Installed apps (names only) — lets Ultron know what "open X" can mean. */
+        @JavascriptInterface fun apps(): String = onMain { PhoneActions.appsJson(this@MainActivity) } ?: "[]"
+        @JavascriptInterface fun openApp(name: String): String = onMain { PhoneActions.openApp(this@MainActivity, name) } ?: ""
+        /** Calls, texts, alarms, timers, navigation, torch, volume, music, camera, settings (see PhoneActions). */
+        @JavascriptInterface fun action(json: String): String = onMain { PhoneActions.run(this@MainActivity, json) } ?: "!Phone busy, try again."
         @JavascriptInterface fun setCalls(on: Boolean) { prefs.edit().putBoolean("calls", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
@@ -230,6 +246,8 @@ class MainActivity : Activity() {
                 .put("model", WakeService.modelReady(this@MainActivity))
                 .put("notify", NotifyService.enabled(this@MainActivity))
                 .put("calls", prefs.getBoolean("calls", true))
+                .put("phone", checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+                    checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
                 .toString()
         }
     }
