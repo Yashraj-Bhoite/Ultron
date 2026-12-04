@@ -116,12 +116,32 @@
 
         <section data-panel="voice" class="panel">
           <div class="card">
-            <h3>Speech output</h3>
+            <h3>Ultron voice</h3>
             <label class="toggle"><span>Speak replies</span><input type="checkbox" data-pref="speak"><i></i></label>
+            <label class="toggle"><span>Ultron cloud voice<small>Same deep neural voice as your laptop</small></span><input type="checkbox" data-pref="cloudVoice"><i></i></label>
+            <label class="field"><span>Voice</span>
+              <select data-pref="tVoice">
+                <option value="en-US-ChristopherNeural">Ultron · Christopher (deep, US)</option>
+                <option value="en-US-GuyNeural">Guy (warm, US)</option>
+                <option value="en-US-EricNeural">Eric (calm, US)</option>
+                <option value="en-US-RogerNeural">Roger (mature, US)</option>
+                <option value="en-US-SteffanNeural">Steffan (crisp, US)</option>
+                <option value="en-GB-RyanNeural">Ryan (Jarvis, UK)</option>
+                <option value="en-GB-ThomasNeural">Thomas (UK)</option>
+                <option value="en-IN-PrabhatNeural">Prabhat (Indian English)</option>
+                <option value="hi-IN-MadhurNeural">Madhur (Hindi)</option>
+              </select>
+            </label>
+            <label class="field"><span>Depth <em id="depthVal"></em></span><input type="range" min="-30" max="5" step="1" data-pref="depth"></label>
+            <label class="field"><span>Speed <em id="tRateVal"></em></span><input type="range" min="-25" max="30" step="1" data-pref="tRate"></label>
+            <label class="field"><span>Metal effect <em id="fxVal"></em></span><input type="range" min="0" max="2" step="0.1" data-pref="fx"></label>
+            <button id="testVoice" class="btn primary wide">▶ Test Ultron voice</button>
+          </div>
+          <div class="card">
+            <h3>Backup voice <small>offline · phone's own</small></h3>
             <label class="field"><span>Voice</span><select id="voiceSel"></select></label>
             <label class="field"><span>Speed <em id="rateVal"></em></span><input type="range" min="0.7" max="1.5" step="0.05" data-pref="rate"></label>
-            <label class="field"><span>Pitch <em id="pitchVal"></em></span><input type="range" min="0.6" max="1.4" step="0.05" data-pref="pitch"></label>
-            <button id="testVoice" class="btn ghost wide">▶ Test voice</button>
+            <label class="field"><span>Pitch <em id="pitchVal"></em></span><input type="range" min="0.5" max="1.4" step="0.05" data-pref="pitch"></label>
           </div>
           <div class="card">
             <h3>Speech input</h3>

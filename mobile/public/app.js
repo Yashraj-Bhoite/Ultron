@@ -6,7 +6,8 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // ---------------- settings ----------------
 const DEFAULTS = {
   accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
-  speak: true, voice: "", rate: 1.05, pitch: 1, recLang: "en-IN", autoSend: true,
+  speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
+  cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
   wake: "ultron, hey ultron", follow: 30, autoHF: false, greet: true, voiceConfirm: true,
   style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule",
 };
@@ -224,24 +225,103 @@ function pickVoice() {
 }
 if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 
-let speaking = false;
-function say(text) {
-  return new Promise((done) => {
-    if (!prefs.speak || !("speechSynthesis" in window) || !text) return done();
-    stopListening();
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text.replace(/https?:\/\/\S+/g, "").replace(/[*_#`]/g, "").slice(0, 900));
-    const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = Number(prefs.rate) || 1; u.pitch = Number(prefs.pitch) || 1;
-    speaking = true; setState("speaking", "SPEAKING");
-    u.onboundary = () => { R.pulse = 1; };
-    const end = () => {
-      speaking = false; idleState(); done(); resumeHandsFree();
-    };
-    u.onend = end; u.onerror = end;
-    speechSynthesis.speak(u);
-    const pump = setInterval(() => { if (!speaking) clearInterval(pump); else R.pulse = Math.max(R.pulse, 0.35 + Math.random() * 0.5); }, 120);
+let speaking = false, cloudSrc = null, cloudOsc = null, cloudFail = 0;
+
+function audioCtx() {
+  actx ||= new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === "suspended") actx.resume().catch(() => {});
+  return actx;
+}
+// Phones only allow sound after a tap: unlock audio on the first touch anywhere.
+addEventListener("pointerdown", () => audioCtx(), { once: true, capture: true });
+
+function cleanSpeech(text) {
+  return text.replace(/https?:\/\/\S+/g, "").replace(/[*_#`]/g, "").slice(0, 900);
+}
+
+// The laptop's Ultron voice (Microsoft neural voice from /api/tts) + the same metallic effect,
+// built from Web Audio nodes: hollow comb ring, a slightly late second voice, low-end weight, faint ring-mod buzz.
+async function sayCloud(text) {
+  const r = await fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-ultron-key": store.pw },
+    body: JSON.stringify({ text, voice: prefs.tVoice, pitch: Number(prefs.depth), rate: Number(prefs.tRate) }),
   });
+  if (!r.ok) throw new Error(`voice ${r.status}`);
+  const ctx = audioCtx();
+  const buf = await ctx.decodeAudioData(await r.arrayBuffer());
+  const k = Number(prefs.fx) || 0;
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const mix = ctx.createGain(); mix.gain.value = 1 / (1 + 0.75 * k);
+  src.connect(mix);
+  let osc = null;
+  if (k > 0) {
+    const comb = ctx.createDelay(0.05); comb.delayTime.value = 0.0085;
+    const fb = ctx.createGain(); fb.gain.value = 0.5;
+    const combOut = ctx.createGain(); combOut.gain.value = 0.32 * k;
+    src.connect(comb); comb.connect(fb); fb.connect(comb); comb.connect(combOut); combOut.connect(mix);
+    const late = ctx.createDelay(0.05); late.delayTime.value = 0.021;
+    const lateOut = ctx.createGain(); lateOut.gain.value = 0.28 * k;
+    src.connect(late); late.connect(lateOut); lateOut.connect(mix);
+    const low = ctx.createBiquadFilter(); low.type = "lowpass"; low.frequency.value = 260;
+    const lowOut = ctx.createGain(); lowOut.gain.value = 0.55 * k;
+    src.connect(low); low.connect(lowOut); lowOut.connect(mix);
+    const ring = ctx.createGain(); ring.gain.value = 0;
+    osc = ctx.createOscillator(); osc.frequency.value = 46;
+    const depthG = ctx.createGain(); depthG.gain.value = 0.12 * k;
+    osc.connect(depthG); depthG.connect(ring.gain); src.connect(ring); ring.connect(mix); osc.start();
+  }
+  const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
+  const boost = ctx.createGain(); boost.gain.value = 1.35;
+  const an = ctx.createAnalyser(); an.fftSize = 512;
+  mix.connect(comp); comp.connect(boost); boost.connect(an); an.connect(ctx.destination);
+  const data = new Uint8Array(an.fftSize);
+  return new Promise((done) => {
+    cloudSrc = src; cloudOsc = osc;
+    const meter = () => {
+      if (cloudSrc !== src) return;
+      an.getByteTimeDomainData(data);
+      let sum = 0; for (const v of data) sum += (v - 128) ** 2;
+      R.pulse = Math.max(R.pulse, Math.min(1, Math.sqrt(sum / data.length) / 28));
+      requestAnimationFrame(meter);
+    };
+    src.onended = () => { if (osc) try { osc.stop(); } catch { /* stopped */ } if (cloudSrc === src) cloudSrc = null; done(); };
+    src.start(); meter();
+  });
+}
+
+function sayDevice(text) {
+  return new Promise((done) => {
+    if (!("speechSynthesis" in window)) return done();
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = Number(prefs.rate) || 1; u.pitch = Number(prefs.pitch) || 0.75;
+    u.onboundary = () => { R.pulse = 1; };
+    u.onend = done; u.onerror = done;
+    speechSynthesis.speak(u);
+    const pump = setInterval(() => { if (!speechSynthesis.speaking) clearInterval(pump); else R.pulse = Math.max(R.pulse, 0.35 + Math.random() * 0.5); }, 120);
+  });
+}
+
+function stopSpeaking() {
+  if (cloudSrc) { try { cloudSrc.stop(); } catch { /* ended */ } cloudSrc = null; }
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+
+async function say(text) {
+  text = cleanSpeech(text || "");
+  if (!prefs.speak || !text) return;
+  stopListening(); stopSpeaking();
+  speaking = true; setState("speaking", "SPEAKING");
+  try {
+    if (prefs.cloudVoice && store.pw && cloudFail < 3) {
+      try { await sayCloud(text); cloudFail = 0; }
+      catch { cloudFail++; await sayDevice(text); }
+    } else await sayDevice(text);
+  } finally {
+    speaking = false; idleState(); resumeHandsFree();
+  }
 }
 function idleState() {
   if (handsFree && Date.now() < awakeUntil) setState("awake", "AWAKE", "Listening… go ahead");
@@ -399,7 +479,7 @@ $("hfBtn").onclick = () => {
   idleState();
 };
 function tapTalk() {
-  if (speaking) { speechSynthesis.cancel(); return; }
+  if (speaking) { stopSpeaking(); return; }
   if (busy) return;
   stopListening(); chime("listen"); buzz(10);
   awakeUntil = Date.now() + prefs.follow * 1000;
@@ -435,6 +515,9 @@ $$(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 // bind generic inputs
 function syncLabels() {
   $("rateVal").textContent = `${Number(prefs.rate).toFixed(2)}×`;
+  $("depthVal").textContent = `${prefs.depth > 0 ? "+" : ""}${prefs.depth} Hz`;
+  $("tRateVal").textContent = `${prefs.tRate > 0 ? "+" : ""}${prefs.tRate}%`;
+  $("fxVal").textContent = Number(prefs.fx) === 0 ? "off" : `${Number(prefs.fx).toFixed(1)}×`;
   $("pitchVal").textContent = Number(prefs.pitch).toFixed(2);
   $("followVal").textContent = `${prefs.follow} s`;
   $("ctxVal").textContent = `${prefs.context} messages`;
@@ -459,7 +542,7 @@ const paintSw = () => $$("[data-accent]").forEach((b) => b.classList.toggle("on"
 $$("[data-accent]").forEach((b) => (b.onclick = () => { prefs.accent = b.dataset.accent; savePrefs(); applyTheme(); paintSw(); buzz(8); }));
 paintSw();
 $("voiceSel").onchange = () => { prefs.voice = $("voiceSel").value; savePrefs(); };
-$("testVoice").onclick = () => say(`Hello ${prefs.title || "Sir"}. All systems are online. How can I help?`);
+$("testVoice").onclick = () => { cloudFail = 0; say(`Hello ${prefs.title || "Sir"}. I am Ultron. All systems are online.`); };
 
 $("savePw").onclick = async () => {
   store.pw = $("pw").value.trim();
