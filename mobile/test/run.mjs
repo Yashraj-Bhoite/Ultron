@@ -181,4 +181,13 @@ assert.deepEqual(r.body, { text: "Where is the station?", to: "en" });
 const { textOf } = await import("../lib/gemini.js");
 assert.equal(textOf({ parts: [{ text: "Planning the answer", thought: true }, { text: "Your meeting is at 4 PM, sir." }, { text: "Your meeting is at 4 PM, sir." }] }), "Your meeting is at 4 PM, sir.");
 assert.equal(textOf({ parts: [{ text: "It's sunny in Pune today. It's sunny in Pune today. Carry water." }] }), "It's sunny in Pune today. Carry water.");
+// Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup
+script = [{ status: 503, msg: "overloaded" }, { status: 503, msg: "overloaded" }, { status: 429, msg: "Resource exhausted, retry in 20s" }, text("Back again, sir.")];
+let t1 = Date.now();
+r = await run(chat, { message: "hello there" });
+assert.equal(r.body.reply, "Back again, sir."); assert.ok(Date.now() - t1 >= 1400, "waited before retry");
+// daily quota on all + retry fails -> honest message
+script = Array(12).fill({ status: 429, msg: "Quota exceeded for metric GenerateRequestsPerDay" });
+r = await run(chat, { message: "hello again" });
+assert.match(r.body.reply, /daily|minute/i);
 console.log("ultron mobile tests ok");

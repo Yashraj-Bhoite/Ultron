@@ -32,14 +32,16 @@ export async function models(brain = "auto") {
   const lite = newestFirst(names.filter((n) => /flash-lite/.test(n)));
   const flash = newestFirst(names.filter((n) => /flash/.test(n) && !/lite/.test(n)));
   const pro = newestFirst(names.filter((n) => /pro/.test(n)));
+  // Best first, then every other free model as a reserve: each model has its own free quota,
+  // so when the newest ones are busy an older one usually still answers.
   let order = brain === "smart"
-    ? [...flash.slice(0, 2), ...lite.slice(0, 2), ...pro.slice(0, 1)]
-    : [...lite.slice(0, 2), ...flash.slice(0, 2)];
+    ? [...flash.slice(0, 2), ...lite.slice(0, 2), ...pro.slice(0, 1), ...flash.slice(2), ...lite.slice(2)]
+    : [...lite.slice(0, 2), ...flash.slice(0, 2), ...lite.slice(2), ...flash.slice(2)];
   const pinned = env("GEMINI_MODEL");
   if (pinned) order.unshift(pinned);
   if (!names.length) order = [...order, "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"];
   const now = Date.now();
-  return [...new Set(order)].filter((m) => !(retired.get(m) > now)).slice(0, 4);
+  return [...new Set(order)].filter((m) => !(retired.get(m) > now)).slice(0, 8);
 }
 
 const slow = new Map(); // model -> time it counts as healthy again (busy / timed out recently)
@@ -70,17 +72,26 @@ export async function generate({ contents, system = "", tools = [], brain = "aut
     generationConfig: { temperature: 0.4, maxOutputTokens: 1024, ...config },
   });
   const now = Date.now();
-  const list = (await models(brain)).sort((a, b) => Number((slow.get(a) || 0) > now) - Number((slow.get(b) || 0) > now));
+  const list = (await models(brain)).map((m, i) => [m, i]).sort(([a, i], [b, j]) =>
+    Number((slow.get(a) || 0) > now) - Number((slow.get(b) || 0) > now) || i - j).map(([m]) => m);
   return new Promise((resolve, reject) => {
-    let next = 0, pending = 0, done = false, busy = false, last = null;
+    let next = 0, pending = 0, done = false, busy = false, daily = false, last = null;
+    const started = Date.now();
     const ctrls = [];
     const finish = (err, value) => {
       if (done) return; done = true; ctrls.forEach((c) => c.abort());
       if (err) reject(err); else resolve(value);
     };
+    let round = 0; const again = [];
     const giveUp = () => {
+      // Busy moments usually pass in a second or two: one quiet retry with the models that were only busy.
+      if (busy && again.length && round === 0 && Date.now() - started < 20000) {
+        round = 1; list.splice(0, list.length, ...again.slice(0, 3)); next = 0;
+        return void setTimeout(launch, 1500);
+      }
       catalog.at = 0; // re-check the model list next time
-      finish(new Error(busy ? "Gemini's free servers are very busy right now. Give me a minute and ask again."
+      finish(new Error(busy ? (daily ? "Today's free Gemini limit is used up for the fast models. I'll be back to full speed after the daily reset (around 1:30 PM)."
+        : "Gemini's free servers are very busy right now. Give me a minute and ask again.")
         : `Gemini isn't answering (${String(last?.message || "error").slice(0, 120)}).`));
     };
     const launch = () => {
@@ -97,7 +108,11 @@ export async function generate({ contents, system = "", tools = [], brain = "aut
         if (done) return;
         last = e;
         if (e.status === 404 || /no longer available|not found|deprecated/i.test(e.message)) retired.set(model, Date.now() + 7 * 86400000);
-        else if (e.status === 429 || e.status >= 500 || e.name === "AbortError" || e.name === "TimeoutError") { busy = true; slow.set(model, Date.now() + 5 * 60000); }
+        else if (e.status === 429 && /per ?day|PerDay|daily/i.test(e.message)) { busy = true; daily = true; slow.set(model, Date.now() + 3 * 3600000); }
+        else if (e.status === 429 || e.status >= 500 || e.name === "AbortError" || e.name === "TimeoutError") {
+          busy = true; slow.set(model, Date.now() + (e.status === 429 ? 60000 : 120000)); // per-minute limits reset quickly
+          if (!again.includes(model)) again.push(model);
+        }
         else return finish(e); // a real request problem: don't hide it
         launch();
       });
