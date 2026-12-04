@@ -15,7 +15,10 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.widget.FrameLayout
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -46,7 +49,21 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
         web = WebView(this)
         web.setBackgroundColor(0xFF03050A.toInt())
-        setContentView(web)
+        // Edge-to-edge (Android 15+): keep Ultron clear of the status bar, gesture bar, notch and keyboard.
+        val root = FrameLayout(this)
+        root.setBackgroundColor(0xFF03050A.toInt())
+        root.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                v.setPadding(i.left, i.top, i.right, i.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+        setContentView(root)
         with(web.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -195,6 +212,10 @@ class MainActivity : Activity() {
         @JavascriptInterface fun setup(what: String) { main.post { openSetup(what) } }
         /** Recent phone notifications (WhatsApp, Instagram, YouTube…) — only read when you ask Ultron about them. */
         @JavascriptInterface fun notifications(minutes: Int): String = if (NotifyService.enabled(this@MainActivity)) NotifyService.recent(minutes) else "null"
+        /** Keep the screen on while a conversation is active (so it doesn't lock mid-answer). */
+        @JavascriptInterface fun keepOn(on: Boolean) {
+            main.post { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        }
         @JavascriptInterface fun setCalls(on: Boolean) { prefs.edit().putBoolean("calls", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)

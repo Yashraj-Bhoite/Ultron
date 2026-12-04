@@ -80,31 +80,25 @@ Ways to talk to it:
    `https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://ultron-xxxx.vercel.app/api/telegram&secret_token=<SECRET>`
 5. You can now chat with Ultron in Telegram. Ultron only answers your own chat. When something needs confirming, reply **YES**.
 
-## 6. Instagram and Facebook (15 min, optional)
-Meta only allows this for an **Instagram Professional account** (Creator or Business, both free) that's **linked to a Facebook Page**.
+## 6. Instagram (one-time, about 10 minutes)
+Instagram only lets apps connect to a **Professional account**. Creator and Business accounts are both free.
 
-1. Switch the account type and link the Page:
-   1. In Instagram, go to **Settings → Account type** and switch to Creator or Business.
-   2. Link the account to a Facebook Page you manage.
-2. Go to https://developers.facebook.com, create an app (type **Business**), and add **Instagram Graph API** / **Facebook Login for Business**.
-3. Open **Tools → Graph API Explorer**:
-   1. Select your app, then **User token**.
-   2. Tick these permissions:
-      - `pages_show_list`
-      - `pages_read_engagement`
-      - `pages_manage_posts`
-      - `instagram_basic`
-      - `instagram_manage_comments`
-      - `instagram_content_publish`
-   3. Click **Generate Access Token**.
-4. Open **Access Token Debugger** and click **Extend Access Token** to get a long-lived user token.
-5. Back in Graph API Explorer, using the long-lived token, run:
-   `me/accounts?fields=id,name,access_token,instagram_business_account`
-   The response gives you:
-   - `id` → `FB_PAGE_ID`
-   - `access_token` → `FB_PAGE_TOKEN`, **and** use the same value for `META_TOKEN` (a Page token made this way doesn't expire)
-   - `instagram_business_account.id` → `IG_USER_ID`
-6. Add these four values to Vercel and redeploy.
+1. Switch your account: in Instagram, go to **Settings → Account type and tools → Switch to professional account → Creator**.
+2. Create the app:
+   - Go to https://developers.facebook.com and choose **My Apps → Create app**.
+   - Pick the **Other → Business** type, or the "Instagram" use case if it's offered.
+3. Set up Instagram login:
+   - In the app, go to **Instagram → API setup with Instagram login**.
+   - In **Business login settings**, set the **OAuth redirect URI** to: `https://ultron-mobile-seven.vercel.app/api/ig-callback`
+   - Add your Instagram account under **Roles → Instagram testers**.
+   - Accept the tester invite in Instagram under **Settings → Apps and websites → Tester invites**.
+4. Copy two values from **Business login settings**:
+   - **Instagram app ID** → add to Vercel as `IG_APP_ID`
+   - **Instagram app secret** → add to Vercel as `IG_APP_SECRET`
+   Then redeploy.
+5. In Ultron, go to **Control Center → Connections → Connect Instagram** and sign in.
+
+Once connected, Ultron can read your posts, likes, comments, followers and DMs. It can also reply to comments and DMs, and post photos, but only after you tap Approve. Your app stays in "development mode", which is allowed for your own account, so no Meta review is needed.
 
 ## 7. Share memory with the laptop
 On every laptop, add these two lines to `C:\Users\<you>\.openjarvis\cloud-keys.env` and restart Ultron:

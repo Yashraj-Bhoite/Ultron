@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#03050a">
   <meta name="color-scheme" content="dark">
   <title>Ultron</title>
@@ -159,7 +160,8 @@
           <div class="card">
             <h3>Wake word</h3>
             <label class="field"><span>Wake words <small>comma separated</small></span><input data-pref="wake" placeholder="ultron, hey ultron"></label>
-            <label class="field"><span>Stay awake after a reply <em id="followVal"></em></span><input type="range" min="10" max="90" step="5" data-pref="follow"></label>
+            <label class="field"><span>Go to sleep after <em id="followVal"></em></span><input type="range" min="60" max="180" step="15" data-pref="follow"></label>
+            <p class="note" style="margin:-6px 0 10px">Asleep, Ultron ignores everything until you say its name. Awake, it keeps listening — no need to repeat "Ultron" — until neither of you has spoken for this long.</p>
             <label class="toggle"><span>Start hands-free on open</span><input type="checkbox" data-pref="autoHF"><i></i></label>
             <label class="toggle"><span>Greeting when woken<small>"Yes sir?" before listening</small></span><input type="checkbox" data-pref="greet"><i></i></label>
           </div>
@@ -192,8 +194,9 @@
             <h3>Connected services</h3>
             <div id="links" class="links"></div>
             <button id="connectGoogle" class="btn primary wide">Connect Google · Gmail, Calendar, YouTube</button>
+            <button id="connectIG" class="btn primary wide ig">Connect Instagram</button>
             <button id="refreshStatus" class="btn ghost wide">Refresh status</button>
-            <p class="note">Instagram, Facebook and Telegram are switched on from Vercel settings (see MOBILE_SETUP.md).</p>
+            <p class="note">Instagram needs a free Professional (Creator or Business) account. WhatsApp and other apps are read from your phone's notifications in the Android app.</p>
           </div>
         </section>
 

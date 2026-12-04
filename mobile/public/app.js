@@ -9,7 +9,7 @@ const DEFAULTS = {
   bgWake: true, accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
   speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
   cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
-  wake: "ultron, hey ultron", follow: 30, autoHF: false, greet: true, voiceConfirm: true,
+  wake: "ultron, hey ultron", follow: 60, autoHF: false, greet: true, voiceConfirm: true,
   style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule",
 };
 const ACCENTS = {
@@ -19,6 +19,7 @@ const ACCENTS = {
 const prefs = (() => {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("ultron_prefs") || "{}") }; } catch { return { ...DEFAULTS }; }
 })();
+prefs.follow = Math.max(60, Number(prefs.follow) || 60);
 const savePrefs = () => localStorage.setItem("ultron_prefs", JSON.stringify(prefs));
 const store = {
   get pw() { return localStorage.getItem("ultron_pw") || ""; },
@@ -40,7 +41,7 @@ function chime(kind) {
   if (!prefs.sounds) return;
   try {
     actx ||= new (window.AudioContext || window.webkitAudioContext)();
-    const notes = { wake: [660, 990], listen: [880], done: [990, 660], error: [220, 180] }[kind] || [800];
+    const notes = { wake: [660, 990], listen: [880], done: [990, 660], error: [220, 180], sleep: [520, 390] }[kind] || [800];
     notes.forEach((f, i) => {
       const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + i * 0.09;
       o.type = "sine"; o.frequency.value = f;
@@ -323,15 +324,37 @@ async function say(text) {
       catch { cloudFail++; await sayDevice(text); }
     } else await sayDevice(text);
   } finally {
-    speaking = false; NATIVE?.speaking(false); idleState(); resumeHandsFree();
+    speaking = false; NATIVE?.speaking(false);
+    if (awake()) touch();
+    idleState(); resumeHandsFree();
   }
 }
 let nativeTurn = false;
+
+// ---- conversation session: "Ultron" wakes it; it sleeps after 60 s with no speech from either side ----
+const awake = () => Date.now() < awakeUntil;
+function touch() { awakeUntil = Date.now() + Math.max(60, Number(prefs.follow) || 60) * 1000; }
+function wakeSession() { const was = awake(); touch(); NATIVE?.keepOn?.(true); return was; }
+function sleepSession(silent = false) {
+  awakeUntil = 0; nativeTurn = false;
+  NATIVE?.keepOn?.(false);
+  if (!silent) chime("sleep");
+  idleState();
+}
+setInterval(() => {
+  if (awakeUntil && !awake() && !busy && !speaking) { sleepSession(); return; }
+  if (awake() && (R.state === "listening" || R.state === "awake")) {
+    const left = Math.ceil((awakeUntil - Date.now()) / 1000);
+    $("stateLabel").textContent = `${R.state === "listening" ? "LISTENING" : "AWAKE"} · ${left}s`;
+  }
+}, 1000);
+
 function idleState() {
-  if (NATIVE && !busy && !speaking && !recActive) NATIVE.idle();
-  if (handsFree && Date.now() < awakeUntil) setState("awake", "AWAKE", "Listening… go ahead");
-  else if (handsFree) setState("idle", "STANDBY", `Say "${(prefs.wake.split(",")[0] || "Ultron").trim()}" to wake me`);
-  else setState("idle", "STANDBY", "Tap the core or say \"Ultron\"");
+  if (NATIVE && !busy && !speaking && !recActive && !awake()) NATIVE.idle(); // asleep: background wake word takes the mic
+  const word = (prefs.wake.split(",")[0] || "Ultron").trim().replace(/^\w/, (c) => c.toUpperCase());
+  if (awake()) setState("awake", "AWAKE", "Go ahead, I'm listening");
+  else if (handsFree || (NATIVE && prefs.bgWake)) setState("idle", "SLEEPING", `Say "${word}" to wake me`);
+  else setState("idle", "STANDBY", `Tap the core or say "${word}"`);
 }
 
 // ---------------- server ----------------
@@ -360,6 +383,7 @@ async function ask(text) {
   if (pending) decide(false, true);
   add("user", text);
   $("input").value = "";
+  if (awake()) touch();
   busy = true; stopListening();
   setState("thinking", "PROCESSING", text); typing(true); buzz(8);
   const history = store.history.slice(-(Number(prefs.context) || 12));
@@ -377,13 +401,13 @@ async function ask(text) {
     add("model", out.reply, { err: out.error, animate: true, meta: out.model ? `${out.model} · ${diag.ms}` : "" });
     for (const a of out.actions || []) if (a.open && !openUrl(a.open)) addAction(a.open);
     if (out.confirm) showConfirm(out.confirm);
-    awakeUntil = Date.now() + prefs.follow * 1000;
+    if (awake()) touch();
     busy = false;
     chime(out.error ? "error" : "done"); buzz(out.error ? 40 : 15);
     $("caption").textContent = out.reply.slice(0, 160) + (out.reply.length > 160 ? "…" : "");
-    const voiceTurn = nativeTurn; nativeTurn = false;
+    nativeTurn = false;
     await say(out.reply);
-    if (NATIVE && voiceTurn && !pending && Date.now() < awakeUntil) setTimeout(() => listen(false), 250);
+    if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
   } catch (e) {
     typing(false);
     add("model", e.message, { err: true }); chime("error");
@@ -434,7 +458,7 @@ function listen(continuous) {
   rec.onstart = () => {
     recActive = true;
     if (!continuous) setState("listening", "LISTENING", "Listening…");
-    else if (Date.now() < awakeUntil) setState("listening", "LISTENING", "Listening… go ahead");
+    else if (awake()) setState("listening", "LISTENING", "Listening… go ahead");
   };
   rec.onresult = (ev) => {
     let fin = "", interim = "";
@@ -442,8 +466,9 @@ function listen(continuous) {
       const t = ev.results[i][0].transcript;
       if (ev.results[i].isFinal) fin += t; else interim += t;
     }
-    const awake = !continuous || Date.now() < awakeUntil;
-    if (interim && (awake || wakeRe().test(interim))) {
+    const isAwake = !continuous || awake();
+    if (interim && isAwake) touch();
+    if (interim && (isAwake || wakeRe().test(interim))) {
       $("caption").textContent = interim.trim(); $("caption").classList.remove("dim");
       if (R.state !== "listening") setState("listening", "LISTENING");
     }
@@ -470,7 +495,7 @@ function heard(text, continuous) {
   const re = wakeRe();
   if (re.test(text)) {
     const rest = text.replace(re, "").trim();
-    awakeUntil = Date.now() + prefs.follow * 1000;
+    wakeSession();
     chime("wake"); buzz(20);
     if (rest.length > 1) return ask(rest);
     if (prefs.greet) {
@@ -480,8 +505,8 @@ function heard(text, continuous) {
     }
     return setState("listening", "LISTENING", "Listening… go ahead");
   }
-  if (Date.now() < awakeUntil) return ask(text);
-  // background speech without the wake word: ignored
+  if (awake()) return ask(text);
+  // speech without the wake word while asleep: ignored
   idleState();
 }
 function resumeHandsFree() {
@@ -506,14 +531,14 @@ $("hfBtn").onclick = () => {
     return;
   }
   handsFree = !handsFree; updateHF(); buzz(10);
-  if (handsFree) { awakeUntil = 0; chime("listen"); resumeHandsFree(); } else { stopListening(); }
+  if (handsFree) { awakeUntil = 0; chime("listen"); resumeHandsFree(); } else { stopListening(); sleepSession(true); }
   idleState();
 };
 function tapTalk() {
   if (speaking) { stopSpeaking(); return; }
   if (busy) return;
   stopListening(); chime("listen"); buzz(10);
-  awakeUntil = Date.now() + prefs.follow * 1000;
+  wakeSession();
   setTimeout(() => listen(false), 120);
 }
 $("micBtn").onclick = tapTalk;
@@ -521,7 +546,6 @@ $("core").onclick = tapTalk;
 $("kbBtn").onclick = () => { $("form").hidden = !$("form").hidden; if (!$("form").hidden) $("input").focus(); };
 $("form").onsubmit = (e) => { e.preventDefault(); ask($("input").value); };
 $$("#chips button").forEach((b) => (b.onclick = () => ask(b.dataset.say)));
-setInterval(() => { if (handsFree && R.state === "awake" && Date.now() > awakeUntil) idleState(); }, 1000);
 
 // ---------------- Control Center ----------------
 function openSettings(tab) {
@@ -550,7 +574,7 @@ function syncLabels() {
   $("tRateVal").textContent = `${prefs.tRate > 0 ? "+" : ""}${prefs.tRate}%`;
   $("fxVal").textContent = Number(prefs.fx) === 0 ? "off" : `${Number(prefs.fx).toFixed(1)}×`;
   $("pitchVal").textContent = Number(prefs.pitch).toFixed(2);
-  $("followVal").textContent = `${prefs.follow} s`;
+  $("followVal").textContent = `${prefs.follow} s of silence`;
   $("ctxVal").textContent = `${prefs.context} messages`;
 }
 $$("[data-pref]").forEach((el) => {
@@ -585,6 +609,9 @@ $("refreshStatus").onclick = () => refreshStatus().then((ok) => toast(ok ? "Stat
 $("connectGoogle").onclick = async () => {
   try { const { url } = await api("/api/google-auth"); if (url) location.href = url; } catch (e) { toast(e.message); }
 };
+$("connectIG").onclick = async () => {
+  try { const { url } = await api("/api/ig-auth"); if (url) location.href = url; } catch (e) { toast(e.message); }
+};
 $("clearChat").onclick = () => { store.history = []; $("feed").innerHTML = ""; document.body.classList.remove("chatting"); toast("Conversation cleared"); };
 $("resetPrefs").onclick = () => { localStorage.removeItem("ultron_prefs"); location.reload(); };
 $("forgetDevice").onclick = () => {
@@ -614,11 +641,12 @@ function renderLinks(s) {
   const rows = [
     ["Gemini brain", s?.gemini, "Free tier"], ["Shared memory", s?.memory === "cloud", s ? `${s.memories ?? 0} items` : ""],
     ["Google · Gmail, Calendar, YouTube", s?.google, s?.googleApp ? (s.google ? "Connected" : "Tap Connect") : "Not set up"],
-    ["Instagram", s?.instagram, ""], ["Facebook Page", s?.facebook, ""], ["Telegram", s?.telegram, ""],
+    ["Instagram · posts, comments, DMs", s?.instagram, s?.instagram ? "Connected" : s?.instagramApp ? "Tap Connect" : "Needs setup"], ["Facebook Page", s?.facebook, ""], ["Telegram", s?.telegram, ""],
   ];
   $("links").innerHTML = rows.map(([n, on, sub]) =>
     `<div class="link-row ${on ? "on" : ""}"><i></i><b>${esc(n)}</b><small>${esc(sub || (on ? "On" : "Off"))}</small></div>`).join("");
   $("connectGoogle").textContent = s?.google ? "Reconnect Google" : "Connect Google · Gmail, Calendar, YouTube";
+  $("connectIG").textContent = s?.instagram ? "Reconnect Instagram" : "Connect Instagram";
 }
 function renderDiag() {
   const rows = { "Last model": diag.model, "Response time": diag.ms, "Tools used": diag.tools, Google: diag.google,
@@ -656,16 +684,20 @@ $("installBtn").onclick = async () => { if (installEvt) { installEvt.prompt(); i
 if (NATIVE) {
   document.body.classList.add("native");
   window.__ultronHeard = (text, final, err) => {
-    if (!final) { if (text) { $("caption").textContent = text; $("caption").classList.remove("dim"); } return; }
+    if (!final) { if (text) { touch(); $("caption").textContent = text; $("caption").classList.remove("dim"); } return; }
     recActive = false; $("micBtn").classList.remove("live");
-    if (text && text.trim()) { lastHeard = text; return ask(text.trim()); }
-    nativeTurn = false; idleState(); // silence: conversation over, wake word takes over again
+    if (text && text.trim()) { lastHeard = text; if (awake()) touch(); return ask(text.trim()); }
+    nativeTurn = false;
+    // silence: keep listening until the 60 s window closes, then sleep until "Ultron"
+    if (awake() && !busy && !speaking) setTimeout(() => { if (awake() && !recActive && !busy && !speaking) listen(false); }, err === "e8" ? 700 : 250);
+    else idleState();
   };
   window.__ultronListening = () => setState("listening", "LISTENING");
   window.__ultronLevel = (rms) => { R.pulse = Math.max(R.pulse, Math.min(1, (rms + 2) / 10)); };
   window.__ultronWake = () => {
+    if (speaking) stopSpeaking();
     chime("wake"); buzz(20);
-    awakeUntil = Date.now() + prefs.follow * 1000;
+    wakeSession();
     const t = prefs.title || "Sir";
     const lines = [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`];
     const go = () => listen(false);
@@ -694,7 +726,8 @@ async function checkUpdate() {
   try {
     const { version } = await (await fetch("/app-version.json", { cache: "no-store" })).json();
     if (NATIVE && version > NATIVE.version()) { $("updateApp").hidden = false; toast("A new Ultron app update is ready"); }
-    if (!NATIVE) $("getApp").hidden = !/Android/i.test(navigator.userAgent);
+    const standalone = matchMedia("(display-mode: standalone)").matches;
+    if (!NATIVE) $("getApp").hidden = standalone || !/Android/i.test(navigator.userAgent);
   } catch { /* no app published yet */ }
 }
 
@@ -703,6 +736,8 @@ applyTheme(); syncLabels(); updateHF(); idleState();
 for (const h of store.history.slice(-12)) add(h.role, h.text);
 if (!store.pw) openSettings("general"); else refreshStatus();
 if (new URLSearchParams(location.search).has("google")) toast("Google connected ✓");
+if (new URLSearchParams(location.search).has("instagram")) toast("Instagram connected ✓");
+if (/[?&](google|instagram)=/.test(location.search)) history.replaceState(null, "", location.pathname + (NATIVE ? "?app=android" : ""));
 if (prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
 if ("serviceWorker" in navigator && !NATIVE) navigator.serviceWorker.register("/sw.js").catch(() => {});
 if (NATIVE) {

@@ -43,6 +43,8 @@ export const TOOLS = [
   fn("instagram_profile", "The user's Instagram account stats (followers, posts)."),
   fn("instagram_recent_posts", "The user's recent Instagram posts with likes and comment counts.", { limit: int }),
   fn("instagram_comments", "Comments on one of the user's Instagram posts (post id from instagram_recent_posts).", { post_id: str }, ["post_id"]),
+  fn("instagram_messages", "The user's recent Instagram DMs (conversations with the latest messages).", { limit: int }),
+  fn("instagram_send_dm", "Prepare an Instagram DM reply to someone who messaged the user (recipient_id = sender_id from instagram_messages). The user must confirm.", { recipient_id: str, text: str }, ["recipient_id", "text"]),
   fn("instagram_reply", "Prepare a reply to an Instagram comment. The user must confirm.", { comment_id: str, text: str }, ["comment_id", "text"]),
   fn("instagram_post_photo", "Prepare an Instagram photo post from a public image URL. The user must confirm.", { image_url: str, caption: str }, ["image_url"]),
   fn("facebook_recent_posts", "Recent posts on the user's Facebook Page.", { limit: int }),
@@ -58,6 +60,7 @@ export const TOOLS = [
 const CONFIRM = {
   gmail_trash: { run: (a) => G.gmailTrash(a.ids || []), say: (a) => `Move ${(a.ids || []).length} email(s) to Trash${a.why ? ` (${clip(a.why, 80)})` : ""}` },
   gmail_send: { run: (a) => G.gmailSend(a), say: (a) => `Send email to ${a.to}: "${clip(a.subject, 80)}"\n\n${clip(a.body, 600)}` },
+  instagram_send_dm: { run: (a) => S.igSendDm(a), say: (a) => `Send this Instagram DM: "${clip(a.text, 300)}"` },
   instagram_reply: { run: (a) => S.igReply(a), say: (a) => `Reply on Instagram: "${clip(a.text, 300)}"` },
   instagram_post_photo: { run: (a) => S.igPostPhoto(a), say: (a) => `Post this photo on Instagram with caption: "${clip(a.caption, 300)}"` },
   facebook_post: { run: (a) => S.fbPost(a), say: (a) => `Post on your Facebook Page: "${clip(a.message, 400)}"` },
@@ -134,6 +137,7 @@ async function runTool(name, a, ctx) {
     case "instagram_profile": return S.igProfile();
     case "instagram_recent_posts": return S.igRecent(a.limit || 6);
     case "instagram_comments": return S.igComments(a.post_id);
+    case "instagram_messages": return S.igMessages(a.limit || 8);
     case "facebook_recent_posts": return S.fbRecent(a.limit || 5);
     case "telegram_note": return S.tgSend(a.text);
     case "whatsapp_message": {

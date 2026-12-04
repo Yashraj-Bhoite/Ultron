@@ -219,3 +219,27 @@ body.native .web-only { display: none; }
 .pill.get { color: #00121c; background: rgb(var(--a)); border-color: transparent; font-weight: 700; }
 .pill.get svg { width: 14px; height: 14px; stroke-width: 2.4; }
 .link-row .btn.sm { padding: 6px 12px; font-size: 12px; }
+
+/* ---------- phone polish ---------- */
+html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.msg, input, textarea, .confirm p, .mem p { user-select: text; -webkit-user-select: text; }
+button, .chips button, .tabs button, a.btn { touch-action: manipulation; }
+.msg { overflow-wrap: anywhere; }
+.feed { overscroll-behavior: contain; scrollbar-width: none; }
+.feed::-webkit-scrollbar { display: none; }
+.chips { mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 22px), transparent); }
+.reactor { width: min(64vw, 34vh, 300px); }
+.caption { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tabs button { min-height: 38px; }
+.sheet-panel { height: min(92dvh, 860px); }
+.btn.ig { color: #fff; background: linear-gradient(120deg, #feda75, #fa7e1e 25%, #d62976 50%, #962fbf 75%, #4f5bd5); box-shadow: 0 6px 20px rgb(214 41 118 / .3); }
+#stateLabel { font-variant-numeric: tabular-nums; }
+@media (max-width: 360px) {
+  .hud b { font-size: 12.5px; }
+  .dock-row { gap: 20px; }
+  .mic { width: 66px; height: 66px; }
+  .chips button { padding: 8px 12px; font-size: 12.5px; }
+}
+@media (min-height: 780px) { .reactor { margin-top: 12px; } }
+.hero { overflow: hidden; padding-top: 6px; }

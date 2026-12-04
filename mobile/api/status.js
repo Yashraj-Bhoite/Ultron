@@ -1,7 +1,7 @@
 import { authorized, send, env } from "../lib/util.js";
 import { geminiReady } from "../lib/gemini.js";
 import { googleReady, connected } from "../lib/google.js";
-import { igReady, fbReady, tgReady } from "../lib/social.js";
+import { igReady, igLoginReady, fbReady, tgReady } from "../lib/social.js";
 import { cloudReady, memList } from "../lib/store.js";
 
 export default async function handler(req, res) {
@@ -15,6 +15,6 @@ export default async function handler(req, res) {
     memory: cloudReady() ? "cloud" : "temporary",
     memories, memoryError: memoryError.slice(0, 200),
     googleApp: googleReady(), google,
-    instagram: igReady(), facebook: fbReady(), telegram: tgReady(),
+    instagram: await igReady(), instagramApp: igLoginReady(), facebook: fbReady(), telegram: tgReady(),
   });
 }
