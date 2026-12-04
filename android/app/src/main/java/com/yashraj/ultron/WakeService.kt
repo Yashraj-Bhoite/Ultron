@@ -48,7 +48,21 @@ class WakeService : Service() {
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/$MODEL_NAME.zip"
 
         // How "Ultron" is usually heard by the small model (it isn't a dictionary word).
-        private const val GRAMMAR = "[\"ultra on\", \"ultra\", \"ultron\", \"electron\", \"alter on\", \"all tron\", \"hey ultra\", \"[unk]\"]"
+        private val DEFAULT_PHRASES = listOf("ultra on", "ultra", "alter on", "electron", "all tron", "ultra one", "hey ultra")
+
+        /** Phrases the user taught by saying "Ultron" (how the offline model hears *their* voice). */
+        fun learned(ctx: Context): List<String> = try {
+            val a = org.json.JSONArray(ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("wakePhrases", "[]"))
+            (0 until a.length()).map { a.getString(it) }
+        } catch (_: Exception) { emptyList() }
+
+        fun saveLearned(ctx: Context, list: List<String>) {
+            ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).edit()
+                .putString("wakePhrases", org.json.JSONArray(list.distinct().takeLast(8)).toString()).apply()
+        }
+
+        /** smart = listen while the screen is on or charging; always; off */
+        fun mode(ctx: Context): String = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("wakeMode", "smart") ?: "smart"
         // Ways the offline model writes "Ultron" (it isn't a dictionary word).
         private val WAKE = Regex("\\b(ultra ?on|ultron|ultra|altron|alter ?on|all ?tron|electron|ultan|ulton|alton|ultra one|old ron|ultron's)\\b")
         @Volatile var heard: String = "" // last phrases the wake listener heard (diagnostics)
@@ -82,6 +96,30 @@ class WakeService : Service() {
         getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Ultron:wakeword").apply { setReferenceCounted(false) }
     }
     private val autoResume = Runnable { resumeWake() }
+    @Volatile private var conversation = false // the app is talking with the user: don't take the mic
+    private var phrases: Set<String> = emptySet()
+    private val screenRx = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) { main.post { evaluate() } }
+    }
+
+    private fun allowed(): Boolean {
+        val m = mode(this)
+        if (m == "always") return true
+        if (m == "off") return false
+        val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
+        val charging = getSystemService(android.os.BatteryManager::class.java)?.isCharging == true
+        return interactive || charging
+    }
+
+    /** Start or rest the listener for the current screen / charging state (smart mode = no heat in your pocket). */
+    fun evaluate() {
+        if (model == null || conversation) return
+        if (allowed()) { if (!running && speech == null) listen() }
+        else if (running) {
+            stopLoop()
+            state = "resting"; update(if (mode(this) == "off") "Wake word off" else "Resting — screen off (say \"Ultron\" when the screen is on)")
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -101,6 +139,11 @@ class WakeService : Service() {
             state = "error: open Ultron to start background listening"
             stopSelf(); return
         }
+        val f = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenRx, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screenRx, f)
         thread(name = "ultron-wake-init") { prepare() }
     }
 
@@ -108,6 +151,7 @@ class WakeService : Service() {
 
     override fun onDestroy() {
         main.removeCallbacks(autoResume)
+        try { unregisterReceiver(screenRx) } catch (_: Exception) { }
         stopLoop()
         speech?.stop(); speech?.shutdown(); speech = null
         model?.close(); model = null
@@ -124,7 +168,7 @@ class WakeService : Service() {
             if (!File(dir, "am").exists()) download()
             state = "loading"; update("Loading wake word…")
             model = Model(dir.absolutePath)
-            main.post { listen() }
+            main.post { evaluate() }
         } catch (e: Exception) {
             Log.e(TAG, "model failed", e)
             state = "error: ${e.message?.take(80)}"
@@ -172,8 +216,11 @@ class WakeService : Service() {
      */
     private fun listen() {
         val m = model ?: return
-        if (running || speech != null) return
+        if (running || speech != null || conversation || !allowed()) return
         running = true
+        val list = (learned(this) + DEFAULT_PHRASES).map { it.lowercase().trim() }.filter { it.isNotBlank() }.distinct()
+        phrases = list.toSet()
+        val grammar = org.json.JSONArray(list + "[unk]").toString()
         try { if (!cpu.isHeld) cpu.acquire() } catch (_: Exception) { }
         state = "listening"; update("Say \"Ultron\" anytime")
         loop = thread(name = "ultron-wake") {
@@ -182,7 +229,7 @@ class WakeService : Service() {
             var rec: Recognizer? = null
             var ar: AudioRecord? = null
             try {
-                rec = Recognizer(m, rate.toFloat()) // open vocabulary: catches "Ultron" however it is spelled
+                rec = Recognizer(m, rate.toFloat(), grammar) // small phrase list: light on the processor
                 val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 @Suppress("MissingPermission")
                 ar = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
@@ -191,7 +238,7 @@ class WakeService : Service() {
                 ar.startRecording()
                 val buf = ShortArray(chunk)
                 val pre = ArrayDeque<ShortArray>()
-                var noise = 60.0
+                var noise = 80.0
                 var hot = 0
                 while (running) {
                     val n = ar.read(buf, 0, chunk)
@@ -200,7 +247,7 @@ class WakeService : Service() {
                     for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
                     val rms = Math.sqrt(sum / n)
                     noise = if (rms < noise) noise * 0.9 + rms * 0.1 else noise * 0.995 + rms * 0.005 // slow noise floor
-                    if (rms > maxOf(noise * 2.0, 70.0)) { // phone mics are quiet: low, adaptive threshold
+                    if (rms > maxOf(noise * 2.3, 90.0)) { // adaptive: ignores steady background noise
                         if (hot == 0) { for (p in pre) rec.acceptWaveForm(p, p.size); pre.clear() }
                         hot = 12 // keep listening 1.2 s after the last loud sound
                     }
@@ -219,6 +266,7 @@ class WakeService : Service() {
                 running = false
                 try { ar?.stop() } catch (_: Exception) { }
                 ar?.release(); rec?.close()
+                try { if (cpu.isHeld) cpu.release() } catch (_: Exception) { } // let the processor sleep
             }
         }
     }
@@ -236,6 +284,7 @@ class WakeService : Service() {
     fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit) {
         main.post {
             val m = model ?: run { done("!nomodel"); return@post }
+            conversation = true
             stopLoop()
             speech?.stop(); speech?.shutdown(); speech = null
             main.removeCallbacks(autoResume)
@@ -264,6 +313,7 @@ class WakeService : Service() {
     /** Record [seconds] of audio (16 kHz mono WAV) for song recognition; the wake word pauses meanwhile. */
     fun recordClip(seconds: Int, done: (ByteArray?) -> Unit) {
         main.post {
+            conversation = true
             stopLoop()
             speech?.stop(); speech?.shutdown(); speech = null
             main.removeCallbacks(autoResume)
@@ -274,6 +324,7 @@ class WakeService : Service() {
 
     /** Free the microphone for the normal speech recognizer (or while Ultron speaks). */
     fun pauseWake(maxMs: Long = 90000) {
+        conversation = true
         main.post {
             stopLoop()
             speech?.stop(); speech?.shutdown(); speech = null
@@ -286,7 +337,8 @@ class WakeService : Service() {
     fun resumeWake() {
         main.post {
             main.removeCallbacks(autoResume)
-            if (model != null && speech == null && !running) listen()
+            conversation = false
+            evaluate()
         }
     }
 
@@ -294,7 +346,9 @@ class WakeService : Service() {
         val obj = try { JSONObject(json ?: "{}") } catch (_: Exception) { JSONObject() }
         val text = obj.optString("text").ifEmpty { obj.optString("partial") }
         if (obj.optString("text").isNotBlank()) heard = (obj.optString("text") + " | " + heard).take(160)
-        if (text.isBlank() || !WAKE.containsMatchIn(text)) return
+        val t = text.lowercase().trim()
+        if (t.isBlank() || t == "[unk]") return
+        if (t !in phrases && phrases.none { p -> p.length >= 5 && t.contains(p) } && !WAKE.containsMatchIn(t)) return
         val now = System.currentTimeMillis()
         if (now - lastWake < 2500) return
         lastWake = now

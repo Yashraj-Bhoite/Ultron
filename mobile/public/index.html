@@ -158,6 +158,14 @@
         </section>
 
         <section data-panel="listen" class="panel">
+          <div class="card app-only">
+            <h3>Wake word on this phone</h3>
+            <div class="seg" id="wakeModeSeg"><button data-mode="smart">Smart</button><button data-mode="always">Always</button><button data-mode="off">Off</button></div>
+            <p class="note" id="wakeModeNote"></p>
+            <button id="trainWake" class="btn primary wide">🎙 Teach Ultron my voice</button>
+            <p class="note" id="trainStatus">Say "Ultron" 3 times so the phone learns exactly how it hears your voice. Makes waking far more reliable.</p>
+            <div id="wakeLearned" class="note"></div>
+          </div>
           <div class="card">
             <h3>Wake word</h3>
             <label class="field"><span>Wake words <small>comma separated</small></span><input data-pref="wake" placeholder="ultron, hey ultron"></label>

@@ -1,6 +1,6 @@
 // Instant start: the app shell is served from the phone's cache and refreshed in the background,
 // so Ultron opens immediately even after hours asleep or on a slow network. API calls are never cached.
-const CACHE = "ultron-v6";
+const CACHE = "ultron-v7";
 const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => {

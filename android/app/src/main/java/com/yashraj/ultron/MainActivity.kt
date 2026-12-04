@@ -275,6 +275,25 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun stopSpeak() { main.post { tts?.stop() } }
         @JavascriptInterface fun isLocked(): Boolean = locked()
+        /** Wake listening: smart (screen on or charging) | always | off. */
+        @JavascriptInterface fun setWakeMode(mode: String) {
+            prefs.edit().putString("wakeMode", if (mode in setOf("smart", "always", "off")) mode else "smart").apply()
+            main.post { WakeService.instance?.evaluate() }
+        }
+        /** Teach the wake word: listen to one "Ultron" and report how the offline model heard it. */
+        @JavascriptInterface fun trainWake() {
+            val svc = WakeService.instance
+            if (svc == null) { js("window.__ultronTrained && window.__ultronTrained('', 'not running')"); return }
+            svc.listenCommand(partial = { }, done = { t ->
+                js("window.__ultronTrained && window.__ultronTrained(${JSONObject.quote(if (t.startsWith("!")) "" else t)})")
+            })
+        }
+        @JavascriptInterface fun wakePhrases(): String = org.json.JSONArray(WakeService.learned(this@MainActivity)).toString()
+        @JavascriptInterface fun addWakePhrase(p: String) {
+            val clean = p.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim()
+            if (clean.isNotBlank()) WakeService.saveLearned(this@MainActivity, WakeService.learned(this@MainActivity) + clean)
+        }
+        @JavascriptInterface fun clearWakePhrases() { WakeService.saveLearned(this@MainActivity, emptyList()) }
         /** Record a short clip for "what's this song?"; result arrives as window.__ultronClip(base64Wav or ""). */
         @JavascriptInterface fun recordClip(seconds: Int) {
             val done: (ByteArray?) -> Unit = { bytes ->
@@ -318,6 +337,8 @@ class MainActivity : Activity() {
                 .put("model", WakeService.modelReady(this@MainActivity))
                 .put("notify", NotifyService.enabled(this@MainActivity))
                 .put("heard", WakeService.heard)
+                .put("wakeMode", WakeService.mode(this@MainActivity))
+                .put("phrases", org.json.JSONArray(WakeService.learned(this@MainActivity)))
                 .put("calls", prefs.getBoolean("calls", true))
                 .put("phone", checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
                     checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)

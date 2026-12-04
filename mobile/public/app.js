@@ -740,6 +740,7 @@ function showTab(name) {
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.panel === name));
   if (name === "memory") loadMemory();
   if (name === "advanced") { renderDiag(); renderNative(); }
+  if (name === "listen") renderWake();
 }
 $("openSettings").onclick = () => openSettings();
 $("statusPill").onclick = () => openSettings("links");
@@ -920,6 +921,50 @@ async function checkUpdate() {
     if (!NATIVE) $("getApp").hidden = standalone || !/Android/i.test(navigator.userAgent);
   } catch { /* no app published yet */ }
 }
+
+// ---------------- wake word: modes + training (Android app) ----------------
+const MODE_NOTE = {
+  smart: "Listens whenever the screen is on, and always while charging. Rests in your pocket — no heat, best battery.",
+  always: "Listens all the time, even locked in your pocket. Uses more battery and the phone may get warm.",
+  off: "Wake word off. Tap the core or use the mic button to talk.",
+};
+function renderWake() {
+  if (!NATIVE) return;
+  const s = nativeStatus() || {};
+  const mode = s.wakeMode || "smart";
+  $$("#wakeModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("wakeModeNote").textContent = MODE_NOTE[mode] || "";
+  const ph = s.phrases || [];
+  $("wakeLearned").innerHTML = ph.length
+    ? `Learned from your voice: ${ph.map((p) => `<b>“${esc(p)}”</b>`).join(", ")} · <a href="#" id="resetWake" style="color:rgb(var(--a))">reset</a>`
+    : "";
+  const r = $("resetWake"); if (r) r.onclick = (e) => { e.preventDefault(); NATIVE.clearWakePhrases(); renderWake(); toast("Voice training cleared"); };
+}
+$$("#wakeModeSeg button").forEach((b) => (b.onclick = () => { NATIVE?.setWakeMode(b.dataset.mode); buzz(8); setTimeout(renderWake, 150); }));
+const COMMON = /^(the|a|an|and|on|i|you|yes|no|ok|okay|hello|hi|hey|what|is|it|to|of|in|that|this)$/;
+$("trainWake").onclick = async () => {
+  if (!NATIVE?.trainWake) return;
+  const btn = $("trainWake"); btn.disabled = true;
+  let learnedNow = 0;
+  for (let i = 1; i <= 3; i++) {
+    $("trainStatus").textContent = `Say "Ultron" now… (${i}/3)`; chime("listen"); buzz(15);
+    const heard = await new Promise((res) => {
+      const to = setTimeout(() => { window.__ultronTrained = null; res(""); }, 12000);
+      window.__ultronTrained = (x) => { clearTimeout(to); window.__ultronTrained = null; res(String(x || "").toLowerCase().trim()); };
+      NATIVE.trainWake();
+    });
+    const words = heard.split(/\s+/).filter(Boolean);
+    if (heard && words.length <= 4 && heard.length >= 3 && !COMMON.test(heard)) {
+      NATIVE.addWakePhrase(heard); learnedNow++;
+      $("trainStatus").textContent = `Heard “${heard}” ✓`;
+    } else $("trainStatus").textContent = heard ? `Heard “${heard}” — too unclear, skipped` : "Didn't catch that";
+    await new Promise((r) => setTimeout(r, 1100));
+  }
+  btn.disabled = false;
+  NATIVE.idle();
+  $("trainStatus").textContent = learnedNow ? `Done — Ultron learned ${learnedNow} way${learnedNow > 1 ? "s" : ""} your voice says its name.` : "Couldn't hear clearly. Try again in a quieter spot, about a foot from the phone.";
+  renderWake();
+};
 
 // ---------------- start ----------------
 applyTheme(); syncLabels(); updateHF(); idleState();
