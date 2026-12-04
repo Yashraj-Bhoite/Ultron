@@ -3,7 +3,7 @@
 // own say-so, so an email, comment or video can't trick Ultron into acting.
 import crypto from "node:crypto";
 import { env, clip } from "./util.js";
-import { generate, searchAnswer } from "./gemini.js";
+import { generate, searchAnswer, textOf } from "./gemini.js";
 import * as G from "./google.js";
 import * as S from "./social.js";
 import { kvGet, kvSet, kvDel, memList, memAdd, memDelete } from "./store.js";
@@ -341,7 +341,7 @@ export async function chat(message, history = [], prefsIn = {}, phone = null) {
     contents.push(content);
     const calls = content.parts.filter((p) => p.functionCall);
     if (!calls.length) {
-      const reply = content.parts.map((p) => p.text || "").join("").trim();
+      const reply = textOf(content);
       return { reply: reply || "Done.", actions: ctx.actions, confirm: ctx.pending, model: used, ms: Date.now() - started,
         tools: ctx.used };
     }

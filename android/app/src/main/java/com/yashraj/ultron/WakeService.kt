@@ -116,12 +116,15 @@ class WakeService : Service() {
             return "Cooling down — phone is warm, wake word paused for a bit"
         if (charging) return null
         val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
+        val m = mode(this)
+        if (m == "off") return "Wake word off"
         if (level in 1..14 && !interactive) return "Saving battery (below 15%) — open Ultron or plug in"
         if (pm?.isPowerSaveMode == true && !interactive) return "Battery Saver is on — wake word works while the screen is on"
-        return when (mode(this)) {
+        return when (m) {
             "always" -> null
-            "off" -> "Wake word off"
-            else -> if (interactive) null else "Resting — screen off (say \"Ultron\" when the screen is on)"
+            "screen" -> if (interactive) null else "Resting — screen off (Screen-on mode)"
+            // smart: listens in the background too; rests only when the battery is getting low
+            else -> if (interactive || level !in 1..24) null else "Saving battery (below 25%) — wake word works while the screen is on"
         }
     }
     private fun allowed(): Boolean = restReason() == null
@@ -299,8 +302,8 @@ class WakeService : Service() {
                     var sum = 0.0
                     for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
                     val rms = Math.sqrt(sum / n)
-                    noise = if (rms < noise) noise * 0.9 + rms * 0.1 else noise * 0.995 + rms * 0.005 // slow noise floor
-                    if (rms > maxOf(noise * 2.3, 90.0)) { // adaptive: ignores steady background noise
+                    noise = (if (rms < noise) noise * 0.85 + rms * 0.15 else noise * 0.997 + rms * 0.003).coerceIn(20.0, 1500.0) // slow noise floor
+                    if (rms > maxOf(noise * 1.8, 55.0)) { // adaptive: ignores steady background noise, still hears you across the room
                         if (hot == 0) { for (p in pre) rec.acceptWaveForm(p, p.size); pre.clear() }
                         hot = 12 // keep listening 1.2 s after the last loud sound
                     }
@@ -342,8 +345,9 @@ class WakeService : Service() {
             speech?.stop(); speech?.shutdown(); speech = null
             main.removeCallbacks(autoResume)
             var finished = false
+            val token = ++cmdToken
             val finish = { text: String ->
-                if (!finished) { finished = true; main.post { speech?.stop(); speech?.shutdown(); speech = null; done(text) } }
+                if (!finished) { finished = true; main.post { if (token == cmdToken) { speech?.stop(); speech?.shutdown(); speech = null; done(text) } } }
             }
             try {
                 val rec = if (grammar != null) Recognizer(m, 16000f, grammar) else Recognizer(m, 16000f)
@@ -376,6 +380,12 @@ class WakeService : Service() {
     }
 
     /** Free the microphone for the normal speech recognizer (or while Ultron speaks). */
+    /** Cancel an offline command listen without delivering anything. */
+    fun stopCommand() {
+        main.post { cmdToken++; speech?.stop(); speech?.shutdown(); speech = null }
+    }
+    @Volatile private var cmdToken = 0
+
     fun pauseWake(maxMs: Long = 90000) {
         conversation = true
         main.post {
@@ -403,7 +413,7 @@ class WakeService : Service() {
         if (t.isBlank() || t == "[unk]") return
         if (t !in phrases && phrases.none { p -> p.length >= 5 && t.contains(p) } && !WAKE.containsMatchIn(t)) return
         val now = System.currentTimeMillis()
-        if (now - lastWake < 2500) return
+        if (now - lastWake < 4000) return // "Ultron... hey Ultron" = one wake
         lastWake = now
         woke()
     }

@@ -233,22 +233,37 @@ class MainActivity : Activity() {
 
     // ---- speech recognition (Google on-device recognizer) ------------------------------
 
-    private fun listenOffline() {
+    /** Every listen gets a number; results from an older (cancelled) listen are dropped, so one sentence = one answer. */
+    @Volatile private var turn = 0
+    private fun heardJs(t: Int, text: String, final: Boolean, err: String = "") {
+        if (t != turn) return
+        js("window.__ultronHeard(${JSONObject.quote(text)}, $final${if (err.isNotEmpty()) ", ${JSONObject.quote(err)}" else ""})")
+    }
+
+    private fun listenOffline(t: Int = turn) {
         val svc = WakeService.instance
-        if (svc == null) { js("window.__ultronHeard('', true, 'offline-unavailable')"); return }
+        if (svc == null) { heardJs(t, "", true, "offline-unavailable"); return }
         js("window.__ultronLog && window.__ultronLog('listen: offline (locked)')")
         js("window.__ultronListening && window.__ultronListening(true)")
         svc.listenCommand(
-            partial = { t -> js("window.__ultronHeard(${JSONObject.quote(t)}, false)") },
-            done = { t -> js("window.__ultronHeard(${JSONObject.quote(if (t.startsWith("!")) "" else t)}, true${if (t.isBlank()) ", 'silence'" else ""})") },
+            partial = { x -> heardJs(t, x, false) },
+            done = { x -> heardJs(t, if (x.startsWith("!")) "" else x, true, if (x.isBlank() || x.startsWith("!")) "silence" else "") },
         )
     }
 
+    private fun stopAllListening() {
+        turn++
+        try { stt?.cancel(); stt?.destroy() } catch (_: Exception) { }
+        stt = null
+        WakeService.instance?.stopCommand()
+    }
+
     private fun listen(lang: String) {
+        stopAllListening()
+        val t = turn
         WakeService.instance?.pauseWake()
-        stt?.destroy()
-        if (locked() && WakeService.instance != null && WakeService.modelReady(this)) { listenOffline(); return }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { listenOffline(); return }
+        if (locked() && WakeService.instance != null && WakeService.modelReady(this)) { listenOffline(t); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { listenOffline(t); return }
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         stt = r
         muteEarcons()
@@ -261,17 +276,19 @@ class MainActivity : Activity() {
             override fun onError(error: Int) {
                 main.postDelayed({ unmuteEarcons() }, 400)
                 // 5 client, 9 permissions, 11 server disconnected, 13 language unavailable: Google refused (often when locked)
-                if (error in setOf(5, 9, 11, 12, 13) && WakeService.instance != null) { js("window.__ultronLog && window.__ultronLog('google stt e$error → offline')"); listenOffline() }
-                else js("window.__ultronHeard('', true, 'e$error')")
+                if (t != turn) return
+                if (error in setOf(5, 9, 11, 12, 13) && WakeService.instance != null) { js("window.__ultronLog && window.__ultronLog('google stt e$error → offline')"); listenOffline(t) }
+                else heardJs(t, "", true, "e$error")
             }
             override fun onResults(b: Bundle?) {
                 main.postDelayed({ unmuteEarcons() }, 400)
                 val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
-                js("window.__ultronHeard(${JSONObject.quote(text)}, true)")
+                heardJs(t, text, true, if (text.isBlank()) "silence" else "")
+                turn++ // one result per listen: anything late from this recognizer is ignored
             }
             override fun onPartialResults(b: Bundle?) {
                 val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
-                js("window.__ultronHeard(${JSONObject.quote(text)}, false)")
+                heardJs(t, text, false)
             }
             override fun onEvent(t: Int, p: Bundle?) {}
         })
@@ -307,7 +324,7 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun listen(lang: String) { main.post { this@MainActivity.listen(lang) } }
-        @JavascriptInterface fun stopListen() { main.post { stt?.cancel() } }
+        @JavascriptInterface fun stopListen() { main.post { stopAllListening() } }
         // While Ultron talks the wake word pauses; it resumes only when the page says the conversation is over (idle()).
         @JavascriptInterface fun speaking(on: Boolean) { if (on) WakeService.instance?.pauseWake() }
         /** The page calls this when a conversation is over: wake word listens again. */
@@ -333,7 +350,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun isLocked(): Boolean = locked()
         /** Wake listening: smart (screen on or charging) | always | off. */
         @JavascriptInterface fun setWakeMode(mode: String) {
-            prefs.edit().putString("wakeMode", if (mode in setOf("smart", "always", "off")) mode else "smart").apply()
+            prefs.edit().putString("wakeMode", if (mode in setOf("smart", "screen", "always", "off")) mode else "smart").apply()
             main.post { WakeService.instance?.evaluate() }
         }
         /** Teach the wake word: listen to one "Ultron" and report how the offline model heard it. */

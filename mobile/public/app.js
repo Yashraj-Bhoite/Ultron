@@ -292,7 +292,7 @@ async function songFlow() {
   if (lastSong?.video) addAction(lastSong.video.url);
   busy = false;
   await say(reply);
-  if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+  if (awake()) { touch(); if (NATIVE) listenSoon(); }
 }
 
 // ---------------- camera vision ----------------
@@ -323,7 +323,7 @@ async function lookFlow(question) {
   add("model", reply, { animate: true }); logEvent(`vision: ${reply.slice(0, 50)}`);
   busy = false;
   await say(reply);
-  if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+  if (awake()) { touch(); if (NATIVE) listenSoon(); }
 }
 $("camClose")?.addEventListener("click", () => { $("cam").hidden = true; });
 
@@ -341,7 +341,7 @@ function startTranslator(t) {
   $("stateLabel").textContent = `TRANSLATOR · ${a.toUpperCase()} ⇄ ${b.toUpperCase()}`;
   logEvent(`translator: ${a} <-> ${b}`);
   if (awake()) touch();
-  if (NATIVE) setTimeout(() => listen(false), 250);
+  if (NATIVE) listenSoon();
 }
 function stopTranslator() {
   translator = null; document.body.classList.remove("translating"); logEvent("translator: off");
@@ -349,7 +349,7 @@ function stopTranslator() {
 async function translateTurn(text) {
   if (/\b(stop|end|exit|band karo|ruko)\b.*(translat|anuvad)|^(stop|exit|band karo)$/i.test(text)) {
     stopTranslator(); add("user", text); const m = "Translator off."; add("model", m); await say(m);
-    if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+    if (awake()) { touch(); if (NATIVE) listenSoon(); }
     return;
   }
   add("user", text); busy = true; stopListening(); if (awake()) touch();
@@ -364,7 +364,7 @@ async function translateTurn(text) {
     voiceOverride = TVOICES[out.to] || "";
     try { await say(out.text); } finally { voiceOverride = ""; }
   }
-  if (translator && awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+  if (translator && awake()) { touch(); if (NATIVE) listenSoon(); }
 }
 
 function playLastSong(text) {
@@ -382,8 +382,10 @@ function runAction(a) {
   if (a.native?.type === "reply") {
     if (!NATIVE?.replyNotification) return toast("Replying works in the Ultron Android app (v17+)");
     const r = String(NATIVE.replyNotification(a.native.app || "", a.native.to || "", a.native.text || ""));
-    const msg = r.startsWith("!") ? r.slice(1) : r;
-    add("model", msg, { err: r.startsWith("!") }); say(msg); logEvent(`reply: ${msg.slice(0, 60)}`);
+    const bad = r.startsWith("!"), msg = bad ? r.slice(1) : r;
+    logEvent(`reply: ${msg.slice(0, 60)}`);
+    if (bad) { add("model", msg, { err: true }); say(msg); } else toast(`✓ ${msg}`); // success was already announced
+
     return;
   }
   if (a.app) {
@@ -559,6 +561,24 @@ function sayDevice(text) {
   });
 }
 
+// ---- self-echo / double-answer protection ----
+let lastSpoken = "", spokeEnd = 0, lastAsk = { text: "", at: 0 };
+const words = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w.length > 1);
+function overlap(a, b) {
+  const A = words(a), B = new Set(words(b)); if (!A.length || !B.size) return 0;
+  return A.filter((w) => B.has(w)).length / A.length;
+}
+/** Why a heard sentence should be ignored: Ultron hearing itself, or the same sentence delivered twice. */
+function rejectHeard(text) {
+  if (speaking) return "while speaking";
+  if (busy) return "while busy";
+  const since = Date.now() - spokeEnd, n = words(text).length, o = overlap(text, lastSpoken);
+  const answer = YES.test(text) || NO.test(text) || /^(play|send|open|call|stop|cancel|haan|nahi)\b/i.test(text);
+  if (!answer && ((since < 3500 && n >= 4 && o >= 0.75) || (since < 9000 && n >= 6 && o >= 0.85))) return "echo"; // short replies like "yes, play it" always pass
+  if (text.toLowerCase() === lastAsk.text && Date.now() - lastAsk.at < 6000) return "duplicate";
+  return "";
+}
+
 function stopSpeaking() {
   NATIVE?.stopSpeak?.(); if (window.__ultronSpoken) window.__ultronSpoken();
   if (cloudSrc) { try { cloudSrc.stop(); } catch { /* ended */ } cloudSrc = null; }
@@ -569,7 +589,7 @@ async function say(text) {
   text = cleanSpeech(text || "");
   if (!prefs.speak || !text) return;
   stopListening(); stopSpeaking();
-  speaking = true; setState("speaking", "SPEAKING");
+  speaking = true; setState("speaking", "SPEAKING"); lastSpoken = text;
   NATIVE?.speaking(true);
   try {
     if (prefs.cloudVoice && store.pw && cloudFail < 3) {
@@ -577,7 +597,7 @@ async function say(text) {
       catch (e) { cloudFail++; logEvent(`voice: cloud failed (${e.message})`); await sayDevice(text); }
     } else await sayDevice(text);
   } finally {
-    speaking = false; NATIVE?.speaking(false);
+    speaking = false; spokeEnd = Date.now(); NATIVE?.speaking(false);
     if (awake()) touch();
     idleState(); resumeHandsFree();
   }
@@ -642,6 +662,7 @@ async function ask(text) {
     if (NATIVE) { sleepSession(true); NATIVE.idle(); }
     return;
   }
+  lastAsk = { text: text.toLowerCase(), at: Date.now() };
   if (pending && prefs.voiceConfirm && YES.test(text)) return decide(true);
   if (pending && NO.test(text)) return decide(false);
   if (pending) decide(false, true);
@@ -676,7 +697,7 @@ async function ask(text) {
     await say(out.reply);
     if (after.length) { busy = false; after.forEach(runAction); return; } // camera / translator take over the turn
     if (later.length) { later.forEach(runAction); if (NATIVE) { sleepSession(true); NATIVE.idle(); } return; } // went to another app
-    if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+    if (awake()) { touch(); if (NATIVE) listenSoon(); }
   } catch (e) {
     typing(false); logEvent(`error: ${e.message.slice(0, 60)}`);
     add("model", e.message, { err: true }); chime("error");
@@ -700,6 +721,7 @@ async function decide(ok, silent = false) {
     if (!silent) { add("model", out.reply, { animate: true }); chime(ok ? "done" : "error"); await say(out.reply); }
     (out.actions || []).forEach(runAction);
   } catch (e) { add("model", e.message, { err: true }); }
+  if (!silent && awake() && NATIVE) { touch(); listenSoon(); }
 }
 $("confirmYes").onclick = () => decide(true);
 $("confirmNo").onclick = () => decide(false);
@@ -713,10 +735,18 @@ function stopListening() {
   if (rec && recActive) { try { rec.abort(); } catch { /* ignore */ } }
   recActive = false; $("micBtn").classList.remove("live");
 }
+// One pending "listen again" at a time; after Ultron speaks we wait for the speaker to go quiet (no self-echo).
+let listenTimer = 0, listenAt = 0;
+function listenSoon(ms = 650) {
+  clearTimeout(listenTimer);
+  listenTimer = setTimeout(() => { if (awake() && !busy && !speaking && !recActive) listen(false); }, ms);
+}
 function listen(continuous) {
   if (NATIVE) {
     if (speaking || busy) return;
-    recActive = true; nativeTurn = true;
+    if (recActive && Date.now() - listenAt < 12000) return; // already listening
+    clearTimeout(listenTimer);
+    recActive = true; nativeTurn = true; listenAt = Date.now();
     logEvent("listening");
     setState("listening", "LISTENING", "Listening…");
     NATIVE.listen(translator ? translator.rec : prefs.recLang);
@@ -778,7 +808,7 @@ function heard(text, continuous) {
   idleState();
 }
 function resumeHandsFree() {
-  if (!handsFree || busy || speaking) return;
+  if (NATIVE || !handsFree || busy || speaking) return; // the Android app has its own listener
   setTimeout(() => {
     if (handsFree && !busy && !speaking && !recActive) { idleState(); listen(true); }
   }, 300);
@@ -807,7 +837,7 @@ function tapTalk() {
   if (busy) return;
   stopListening(); chime("listen"); buzz(10);
   wakeSession(); warmUp();
-  setTimeout(() => listen(false), 120);
+  if (NATIVE) listenSoon(120); else setTimeout(() => listen(false), 120);
 }
 $("micBtn").onclick = tapTalk;
 $("core").onclick = tapTalk;
@@ -963,23 +993,30 @@ if (NATIVE) {
   window.__ultronHeard = (text, final, err) => {
     if (!final) { if (text) { touch(); $("caption").textContent = text; $("caption").classList.remove("dim"); } return; }
     recActive = false; $("micBtn").classList.remove("live");
-    if (text && text.trim()) { logEvent(`heard: "${text.trim().slice(0, 40)}"`); lastHeard = text; if (awake()) touch(); return ask(text.trim()); }
+    if (text && text.trim()) {
+      const why = rejectHeard(text.trim());
+      if (why) { logEvent(`ignored ${why}: "${text.trim().slice(0, 30)}"`); if (awake() && !busy && !speaking) listenSoon(300); return; }
+      logEvent(`heard: "${text.trim().slice(0, 40)}"`); lastHeard = text; if (awake()) touch(); return ask(text.trim());
+    }
     if (err) logEvent(`listen ended: ${err}`);
     nativeTurn = false;
     // silence: keep listening until the 60 s window closes, then sleep until "Ultron"
-    if (awake() && !busy && !speaking) setTimeout(() => { if (awake() && !recActive && !busy && !speaking) listen(false); }, err === "e8" ? 700 : 250);
+    if (awake() && !busy && !speaking) listenSoon(err === "e8" ? 900 : 400);
     else idleState();
   };
   window.__ultronListening = () => setState("listening", "LISTENING");
   window.__ultronLevel = (rms) => { R.pulse = Math.max(R.pulse, Math.min(1, (rms + 2) / 10)); };
   window.__ultronWake = () => {
     logEvent(`wake word${NATIVE.isLocked?.() ? " (locked)" : ""}`);
+    if (busy) { wakeSession(); return; } // already answering: just keep the session open
+    const already = awake();
     if (speaking) stopSpeaking();
     chime("wake"); buzz(20);
     wakeSession();
+    if (already) { listenSoon(300); return; } // "Ultron" again mid-conversation: just listen, no second greeting
     warmUp();
     const lines = greetLines();
-    const go = () => listen(false);
+    const go = () => listenSoon(500);
     if (prefs.greet) say(lines[Math.floor(Math.random() * lines.length)]).then(go); else go();
   };
   window.__ultronStatus = () => renderNative();
@@ -1020,8 +1057,9 @@ async function checkUpdate() {
 
 // ---------------- wake word: modes + training (Android app) ----------------
 const MODE_NOTE = {
-  smart: "Listens whenever the screen is on, and always while charging. Rests in your pocket — no heat, best battery.",
-  always: "Listens all the time, even locked in your pocket. Uses more battery and the phone may get warm.",
+  smart: "Recommended. Listens in the background and on the lock screen. Pauses by itself if the phone gets warm, the battery drops below 25%, or Battery Saver is on.",
+  screen: "Lowest battery. Listens only while the screen is on (and while charging).",
+  always: "Listens all the time, even on low battery. Still pauses if the phone gets warm.",
   off: "Wake word off. Tap the core or use the mic button to talk.",
 };
 function engineText(st) {
@@ -1092,7 +1130,7 @@ if (!store.pw) openSettings("general"); else refreshStatus();
 if (new URLSearchParams(location.search).has("google")) toast("Google connected ✓");
 if (new URLSearchParams(location.search).has("instagram")) toast("Instagram connected ✓");
 if (/[?&](google|instagram)=/.test(location.search)) history.replaceState(null, "", location.pathname + (NATIVE ? "?app=android" : ""));
-if (prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
+if (!NATIVE && prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 setTimeout(prefetchVoice, 3000);
 addEventListener("online", () => prefetchVoice());

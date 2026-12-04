@@ -112,5 +112,18 @@ export async function searchAnswer(query) {
     contents: [{ role: "user", parts: [{ text: `Answer from a live Google search, briefly (2-4 sentences, spoken style, include key numbers and dates). Question: ${query}` }] }],
     rawTools: [{ googleSearch: {} }],
   });
-  return content.parts.map((p) => p.text || "").join("").trim();
+  return textOf(content);
+}
+
+/** The spoken text of a reply: skips "thought" parts and drops a sentence the model repeated. */
+export function textOf(content) {
+  const parts = (content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text.trim()).filter(Boolean);
+  const uniq = parts.filter((t, i) => parts.indexOf(t) === i);
+  const seen = new Set(); const out = [];
+  for (const sent of uniq.join(" ").split(/(?<=[.!?।])\s+/)) {
+    const k = sent.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    if (k.length > 12 && seen.has(k)) continue;
+    seen.add(k); out.push(sent);
+  }
+  return out.join(" ").trim();
 }

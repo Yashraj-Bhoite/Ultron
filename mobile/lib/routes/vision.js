@@ -1,6 +1,6 @@
 // Camera vision: a photo from the phone + a question -> Gemini describes / reads / translates it.
 import { authorized, send, body, clip } from "../util.js";
-import { generate } from "../gemini.js";
+import { generate, textOf } from "../gemini.js";
 
 
 export default async function handler(req, res) {
@@ -16,7 +16,7 @@ export default async function handler(req, res) {
       ] }],
       config: { temperature: 0.2, maxOutputTokens: 400 },
     });
-    send(res, 200, { reply: content.parts.map((p) => p.text || "").join("").trim(), model });
+    send(res, 200, { reply: textOf(content), model });
   } catch (e) {
     send(res, 200, { reply: clip(e.message, 200), error: true });
   }

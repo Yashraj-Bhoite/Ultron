@@ -177,4 +177,8 @@ script = [text('{"to":"en","text":"Where is the station?"}')];
 r = await run(translate, { text: "station kuthe aahe", from: "mr", to: "en" });
 assert.deepEqual(r.body, { text: "Where is the station?", to: "en" });
 
+// duplicate / thought text never reaches the voice
+const { textOf } = await import("../lib/gemini.js");
+assert.equal(textOf({ parts: [{ text: "Planning the answer", thought: true }, { text: "Your meeting is at 4 PM, sir." }, { text: "Your meeting is at 4 PM, sir." }] }), "Your meeting is at 4 PM, sir.");
+assert.equal(textOf({ parts: [{ text: "It's sunny in Pune today. It's sunny in Pune today. Carry water." }] }), "It's sunny in Pune today. Carry water.");
 console.log("ultron mobile tests ok");
