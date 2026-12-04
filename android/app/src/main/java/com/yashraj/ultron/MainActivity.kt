@@ -277,7 +277,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun isLocked(): Boolean = locked()
         /** Record a short clip for "what's this song?"; result arrives as window.__ultronClip(base64Wav or ""). */
         @JavascriptInterface fun recordClip(seconds: Int) {
-            val done = { bytes: ByteArray? ->
+            val done: (ByteArray?) -> Unit = { bytes ->
                 val b64 = if (bytes == null) "" else android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                 js("window.__ultronClip && window.__ultronClip(${JSONObject.quote(b64)})")
             }
