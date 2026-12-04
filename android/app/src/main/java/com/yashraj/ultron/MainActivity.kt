@@ -1,0 +1,218 @@
+package com.yashraj.ultron
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONObject
+
+/**
+ * Ultron's screen is the same web app as the browser version (always up to date), shown full-screen.
+ * Native parts: speech recognition (WebViews can't use the browser's), the background wake word,
+ * opening links/apps, and phone setup shortcuts — exposed to the page as window.UltronNative.
+ */
+class MainActivity : Activity() {
+
+    companion object {
+        const val HOME = "https://ultron-mobile-seven.vercel.app/?app=android"
+        private val HOST = Uri.parse(HOME).host
+    }
+
+    private lateinit var web: WebView
+    private val main = Handler(Looper.getMainLooper())
+    private var stt: SpeechRecognizer? = null
+    private var pageReady = false
+    private var pendingWake = false
+    private val prefs by lazy { getSharedPreferences("ultron", MODE_PRIVATE) }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+        web = WebView(this)
+        web.setBackgroundColor(0xFF03050A.toInt())
+        setContentView(web)
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false // Ultron can speak without a tap first
+            userAgentString = "$userAgentString UltronApp/${BuildConfigCompat.version(this@MainActivity)}"
+        }
+        web.addJavascriptInterface(Bridge(), "UltronNative")
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                if (req.url.host == HOST) return false
+                openExternal(req.url.toString()) // Google sign-in, YouTube, WhatsApp, calls…
+                return true
+            }
+        }
+        if (saved != null) web.restoreState(saved) else web.loadUrl(HOME)
+        askBasics()
+        handle(intent)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); web.saveState(out) }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent) }
+
+    override fun onResume() {
+        super.onResume()
+        // Background-mic services may only be started while Ultron is on screen.
+        if (wakeWanted() && hasMic() && WakeService.instance == null) WakeService.start(this)
+    }
+
+    override fun onDestroy() { stt?.destroy(); stt = null; super.onDestroy() }
+
+    @Deprecated("Back keeps Ultron running in the background")
+    override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
+
+    private fun handle(i: Intent?) {
+        val wake = i?.getBooleanExtra("wake", false) == true ||
+            i?.action == Intent.ACTION_ASSIST || i?.action == Intent.ACTION_VOICE_COMMAND
+        if (!wake) return
+        i?.removeExtra("wake")
+        if (pageReady) js("window.__ultronWake && window.__ultronWake()") else pendingWake = true
+    }
+
+    // ---- permissions & setup ---------------------------------------------------------
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun hasNotify() = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun wakeWanted() = prefs.getBoolean("wake", true)
+
+    private fun askBasics() {
+        val need = mutableListOf<String>()
+        if (!hasMic()) need += Manifest.permission.RECORD_AUDIO
+        if (!hasNotify()) need += Manifest.permission.POST_NOTIFICATIONS
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (wakeWanted() && hasMic()) WakeService.start(this)
+        js("window.__ultronStatus && window.__ultronStatus()")
+    }
+
+    private fun openSetup(what: String) {
+        val pkg = Uri.parse("package:$packageName")
+        val intent = when (what) {
+            "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)
+            "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)
+            "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+            "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+            "permissions" -> { askBasics(); return }
+            else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+        }
+        try { startActivity(intent) } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))
+        }
+    }
+
+    private fun openExternal(url: String) {
+        try {
+            val i = if (url.startsWith("intent:")) Intent.parseUri(url, Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (_: Exception) { }
+    }
+
+    // ---- speech recognition (Google on-device recognizer) ------------------------------
+
+    private fun listen(lang: String) {
+        WakeService.instance?.pauseWake()
+        stt?.destroy()
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("window.__ultronHeard('', true, 'unavailable')"); return }
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        stt = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(p: Bundle?) { js("window.__ultronListening && window.__ultronListening(true)") }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rms: Float) { js("window.__ultronLevel && window.__ultronLevel($rms)") }
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) { js("window.__ultronHeard('', true, 'e$error')") }
+            override fun onResults(b: Bundle?) {
+                val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                js("window.__ultronHeard(${JSONObject.quote(text)}, true)")
+            }
+            override fun onPartialResults(b: Bundle?) {
+                val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+                js("window.__ultronHeard(${JSONObject.quote(text)}, false)")
+            }
+            override fun onEvent(t: Int, p: Bundle?) {}
+        })
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.ifBlank { "en-IN" })
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+        r.startListening(i)
+    }
+
+    private fun js(code: String) = main.post { if (::web.isInitialized) web.evaluateJavascript(code, null) }
+
+    // ---- window.UltronNative ------------------------------------------------------------
+
+    inner class Bridge {
+        @JavascriptInterface fun version(): Int = BuildConfigCompat.code(this@MainActivity)
+        @JavascriptInterface fun ready() {
+            main.post {
+                pageReady = true
+                if (pendingWake) { pendingWake = false; js("window.__ultronWake && window.__ultronWake()") }
+            }
+        }
+        @JavascriptInterface fun listen(lang: String) { main.post { this@MainActivity.listen(lang) } }
+        @JavascriptInterface fun stopListen() { main.post { stt?.cancel() } }
+        @JavascriptInterface fun speaking(on: Boolean) {
+            if (on) WakeService.instance?.pauseWake() else main.postDelayed({ WakeService.instance?.resumeWake() }, 500)
+        }
+        /** The page calls this when a conversation is over: wake word listens again. */
+        @JavascriptInterface fun idle() { main.postDelayed({ WakeService.instance?.resumeWake() }, 400) }
+        @JavascriptInterface fun setWake(on: Boolean) {
+            prefs.edit().putBoolean("wake", on).apply()
+            main.post { if (on) { if (hasMic()) WakeService.start(this@MainActivity) else askBasics() } else WakeService.stop(this@MainActivity) }
+        }
+        @JavascriptInterface fun open(url: String) { main.post { openExternal(url) } }
+        @JavascriptInterface fun setup(what: String) { main.post { openSetup(what) } }
+        @JavascriptInterface fun status(): String {
+            val pm = getSystemService(PowerManager::class.java)
+            return JSONObject()
+                .put("version", BuildConfigCompat.code(this@MainActivity))
+                .put("mic", hasMic())
+                .put("notifications", hasNotify())
+                .put("overlay", Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this@MainActivity))
+                .put("battery", pm?.isIgnoringBatteryOptimizations(packageName) == true)
+                .put("wakeWanted", wakeWanted())
+                .put("wake", WakeService.state)
+                .put("model", WakeService.modelReady(this@MainActivity))
+                .toString()
+        }
+    }
+}
+
+/** Version info without generating BuildConfig. */
+object BuildConfigCompat {
+    @Suppress("DEPRECATION")
+    fun code(a: Activity): Int = try {
+        val p = a.packageManager.getPackageInfo(a.packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) p.longVersionCode.toInt() else p.versionCode
+    } catch (_: Exception) { 0 }
+
+    fun version(a: Activity): Int = code(a)
+}

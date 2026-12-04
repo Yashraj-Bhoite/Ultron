@@ -16,6 +16,7 @@
 
   <header class="top">
     <div class="brand"><span class="glyph"></span><span class="word">ULTRON</span></div>
+    <button id="getApp" class="pill get" hidden aria-label="Get the Ultron app"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14"/></svg><span>App</span></button>
     <button id="statusPill" class="pill" aria-label="Connection status"><i></i><span id="statusText">Connecting</span></button>
     <button id="openSettings" class="icon-btn" aria-label="Settings">
       <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
@@ -207,6 +208,19 @@
         </section>
 
         <section data-panel="advanced" class="panel">
+          <div class="card web-only">
+            <h3>Ultron Android app</h3>
+            <p class="note" style="margin-top:0">Real app for your Pixel: say "Ultron" anytime — even with the screen off or locked — and it wakes up like "Hey Google".</p>
+            <a class="btn primary wide" href="/ultron.apk" download="Ultron.apk" style="display:block;text-align:center;text-decoration:none">⬇ Download Ultron for Android</a>
+            <p class="note">After downloading: tap the file › if asked, allow Chrome to "install unknown apps" › Install. Then open Ultron and allow the microphone and notifications.</p>
+          </div>
+          <div class="card app-only" id="nativeCard">
+            <h3>Always listening</h3>
+            <div id="nativeRows" class="links"></div>
+            <button id="assistBtn" class="btn ghost wide">Make Ultron my assistant (long-press power)</button>
+            <a id="updateApp" class="btn primary wide" href="/ultron.apk" hidden style="display:block;text-align:center;text-decoration:none">⬇ Install the new app update</a>
+            <p class="note">Say "Ultron" with the screen off or locked. A small "Ultron" notification stays while it listens; turn it off with the waveform button.</p>
+          </div>
           <div class="card">
             <h3>Diagnostics</h3>
             <div class="diag" id="diag"></div>

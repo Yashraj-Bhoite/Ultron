@@ -211,3 +211,11 @@ body.chatting .reactor { width: min(38vw, 20vh, 170px); margin-top: 0; transitio
 body.chatting .caption { min-height: 0; font-size: 14.5px; margin: 4px 0 2px; color: var(--dim);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .reactor { transition: width .4s ease; }
+
+/* Android app vs browser */
+.app-only { display: none; }
+body.native .app-only { display: block; }
+body.native .web-only { display: none; }
+.pill.get { color: #00121c; background: rgb(var(--a)); border-color: transparent; font-weight: 700; }
+.pill.get svg { width: 14px; height: 14px; stroke-width: 2.4; }
+.link-row .btn.sm { padding: 6px 12px; font-size: 12px; }

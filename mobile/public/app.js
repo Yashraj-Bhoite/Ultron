@@ -1,11 +1,12 @@
 // Ultron Mobile v2: animated reactor, hands-free wake word, spoken replies, approvals,
 // and a Control Center (settings) whose choices shape both the app and Ultron's brain.
 const $ = (id) => document.getElementById(id);
+const NATIVE = window.UltronNative || null; // present inside the Ultron Android app
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 // ---------------- settings ----------------
 const DEFAULTS = {
-  accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
+  bgWake: true, accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
   speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
   cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
   wake: "ultron, hey ultron", follow: 30, autoHF: false, greet: true, voiceConfirm: true,
@@ -202,6 +203,7 @@ function addAction(url) {
   $("feed").appendChild(b); $("feed").scrollTop = $("feed").scrollHeight;
 }
 function openUrl(url, fromTap = false) {
+  if (NATIVE) { NATIVE.open(url); return true; }
   if (url.startsWith("tel:")) { location.href = url; return true; }
   const w = window.open(url, "_blank", "noopener");
   if (!w && fromTap) location.href = url;
@@ -314,16 +316,19 @@ async function say(text) {
   if (!prefs.speak || !text) return;
   stopListening(); stopSpeaking();
   speaking = true; setState("speaking", "SPEAKING");
+  NATIVE?.speaking(true);
   try {
     if (prefs.cloudVoice && store.pw && cloudFail < 3) {
       try { await sayCloud(text); cloudFail = 0; }
       catch { cloudFail++; await sayDevice(text); }
     } else await sayDevice(text);
   } finally {
-    speaking = false; idleState(); resumeHandsFree();
+    speaking = false; NATIVE?.speaking(false); idleState(); resumeHandsFree();
   }
 }
+let nativeTurn = false;
 function idleState() {
+  if (NATIVE && !busy && !speaking && !recActive) NATIVE.idle();
   if (handsFree && Date.now() < awakeUntil) setState("awake", "AWAKE", "Listening… go ahead");
   else if (handsFree) setState("idle", "STANDBY", `Say "${(prefs.wake.split(",")[0] || "Ultron").trim()}" to wake me`);
   else setState("idle", "STANDBY", "Tap the core or say \"Ultron\"");
@@ -370,7 +375,9 @@ async function ask(text) {
     busy = false;
     chime(out.error ? "error" : "done"); buzz(out.error ? 40 : 15);
     $("caption").textContent = out.reply.slice(0, 160) + (out.reply.length > 160 ? "…" : "");
+    const voiceTurn = nativeTurn; nativeTurn = false;
     await say(out.reply);
+    if (NATIVE && voiceTurn && !pending && Date.now() < awakeUntil) setTimeout(() => listen(false), 250);
   } catch (e) {
     typing(false);
     add("model", e.message, { err: true }); chime("error");
@@ -402,10 +409,18 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, recActive = false, handsFree = false, awakeUntil = 0, lastHeard = "";
 
 function stopListening() {
+  if (NATIVE && recActive) { NATIVE.stopListen(); recActive = false; $("micBtn").classList.remove("live"); return; }
   if (rec && recActive) { try { rec.abort(); } catch { /* ignore */ } }
   recActive = false; $("micBtn").classList.remove("live");
 }
 function listen(continuous) {
+  if (NATIVE) {
+    if (speaking || busy) return;
+    recActive = true; nativeTurn = true;
+    setState("listening", "LISTENING", "Listening…");
+    NATIVE.listen(prefs.recLang);
+    return;
+  }
   if (!SR) { toast("Voice needs Chrome on Android. You can type instead."); return; }
   if (recActive || speaking || busy) return;
   rec = new SR();
@@ -470,10 +485,20 @@ function resumeHandsFree() {
   }, 300);
 }
 function updateHF() {
+  if (NATIVE) {
+    $("hfBtn").setAttribute("aria-pressed", String(Boolean(prefs.bgWake)));
+    $("hfHint").textContent = prefs.bgWake ? 'Always listening · say "Ultron"' : "Background wake off";
+    return;
+  }
   $("hfBtn").setAttribute("aria-pressed", String(handsFree));
   $("hfHint").textContent = handsFree ? `Hands-free · say "${(prefs.wake.split(",")[0] || "Ultron").trim()}"` : "Hands-free off";
 }
 $("hfBtn").onclick = () => {
+  if (NATIVE) {
+    prefs.bgWake = !prefs.bgWake; savePrefs(); NATIVE.setWake(prefs.bgWake); updateHF(); buzz(10);
+    toast(prefs.bgWake ? "Background wake on · say \"Ultron\" anytime" : "Background wake off");
+    return;
+  }
   handsFree = !handsFree; updateHF(); buzz(10);
   if (handsFree) { awakeUntil = 0; chime("listen"); resumeHandsFree(); } else { stopListening(); }
   idleState();
@@ -497,14 +522,14 @@ function openSettings(tab) {
   $("sheet").hidden = false;
   if (tab) showTab(tab);
   $("pw").value = store.pw;
-  refreshStatus(); loadMemory(); renderDiag();
+  refreshStatus(); loadMemory(); renderDiag(); renderNative();
 }
 function closeSettings() { $("sheet").hidden = true; }
 function showTab(name) {
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.panel === name));
   if (name === "memory") loadMemory();
-  if (name === "advanced") renderDiag();
+  if (name === "advanced") { renderDiag(); renderNative(); }
 }
 $("openSettings").onclick = () => openSettings();
 $("statusPill").onclick = () => openSettings("links");
@@ -591,8 +616,8 @@ function renderLinks(s) {
 }
 function renderDiag() {
   const rows = { "Last model": diag.model, "Response time": diag.ms, "Tools used": diag.tools, Google: diag.google,
-    Memory: diag.memory, Voices: `${voices.length} available`, "Speech input": SR ? "supported" : "not supported",
-    "Installed": matchMedia("(display-mode: standalone)").matches ? "yes" : "no (browser tab)" };
+    Memory: diag.memory, Voices: `${voices.length} available`, "Speech input": NATIVE ? "Android recognizer" : SR ? "supported" : "not supported",
+    "Running as": NATIVE ? `Android app v${NATIVE.version()}` : matchMedia("(display-mode: standalone)").matches ? "installed web app" : "browser tab" };
   $("diag").innerHTML = Object.entries(rows).map(([k, v]) => `<span>${esc(k)}</span><b>${esc(v)}</b>`).join("");
 }
 
@@ -621,10 +646,61 @@ let installEvt = null;
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; $("installBtn").hidden = false; });
 $("installBtn").onclick = async () => { if (installEvt) { installEvt.prompt(); installEvt = null; $("installBtn").hidden = true; } };
 
+// ---------------- Android app bridge ----------------
+if (NATIVE) {
+  document.body.classList.add("native");
+  window.__ultronHeard = (text, final, err) => {
+    if (!final) { if (text) { $("caption").textContent = text; $("caption").classList.remove("dim"); } return; }
+    recActive = false; $("micBtn").classList.remove("live");
+    if (text && text.trim()) { lastHeard = text; return ask(text.trim()); }
+    nativeTurn = false; idleState(); // silence: conversation over, wake word takes over again
+  };
+  window.__ultronListening = () => setState("listening", "LISTENING");
+  window.__ultronLevel = (rms) => { R.pulse = Math.max(R.pulse, Math.min(1, (rms + 2) / 10)); };
+  window.__ultronWake = () => {
+    chime("wake"); buzz(20);
+    awakeUntil = Date.now() + prefs.follow * 1000;
+    const t = prefs.title || "Sir";
+    const lines = [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`];
+    const go = () => listen(false);
+    if (prefs.greet) say(lines[Math.floor(Math.random() * lines.length)]).then(go); else go();
+  };
+  window.__ultronStatus = () => renderNative();
+}
+
+function nativeStatus() { try { return JSON.parse(NATIVE.status()); } catch { return null; } }
+function renderNative() {
+  const card = $("nativeCard"); if (!card) return;
+  const s = nativeStatus(); if (!s) return;
+  const row = (ok, name, sub, fix) => `<div class="link-row ${ok ? "on" : ""}"><i></i><b>${esc(name)}</b>` +
+    (ok ? `<small>${esc(sub || "On")}</small>` : `<button class="btn sm" data-setup="${fix}">Fix</button>`) + "</div>";
+  $("nativeRows").innerHTML =
+    row(s.mic, "Microphone", "", "permissions") +
+    row(s.notifications, "Notifications", "", "permissions") +
+    row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
+    row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
+    row(/listening|paused/.test(s.wake), "Wake word", s.wake, "permissions");
+  $$("[data-setup]", card).forEach((b) => (b.onclick = () => NATIVE.setup(b.dataset.setup)));
+}
+async function checkUpdate() {
+  try {
+    const { version } = await (await fetch("/app-version.json", { cache: "no-store" })).json();
+    if (NATIVE && version > NATIVE.version()) { $("updateApp").hidden = false; toast("A new Ultron app update is ready"); }
+    if (!NATIVE) $("getApp").hidden = !/Android/i.test(navigator.userAgent);
+  } catch { /* no app published yet */ }
+}
+
 // ---------------- start ----------------
 applyTheme(); syncLabels(); updateHF(); idleState();
 for (const h of store.history.slice(-12)) add(h.role, h.text);
 if (!store.pw) openSettings("general"); else refreshStatus();
 if (new URLSearchParams(location.search).has("google")) toast("Google connected ✓");
 if (prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator && !NATIVE) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if (NATIVE) {
+  NATIVE.ready(); NATIVE.setWake(Boolean(prefs.bgWake)); renderNative();
+  $("assistBtn").onclick = () => NATIVE.setup("assistant");
+  setInterval(() => { if (!$("sheet").hidden) renderNative(); }, 2000);
+}
+$("getApp").onclick = () => openSettings("advanced");
+checkUpdate();
