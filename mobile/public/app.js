@@ -97,7 +97,7 @@ function draw(now) {
   requestAnimationFrame(draw);
   if (document.hidden) return;
   const idle = R.state === "idle" || prefs.calm;
-  if (now - lastFrame < (idle ? 50 : 33)) return; // 20 fps at rest, 30 fps when active: cool and smooth
+  if (now - lastFrame < (idle ? 83 : 33)) return; // 12 fps asleep, 30 fps only while talking: cool and light on battery
   lastFrame = now;
   const dpr = Math.min(devicePixelRatio || 1, NATIVE ? 1.25 : 1.5);
   const w = cv.clientWidth, h = cv.clientHeight;
@@ -302,7 +302,7 @@ async function lookFlow(question) {
   const box = $("cam"), video = $("camVideo");
   let stream = null, reply;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 960 } }, audio: false });
     video.srcObject = stream; box.hidden = false; await video.play();
     for (let i = 3; i > 0; i--) { $("camCount").textContent = i; setState("listening", "LOOKING", "Hold steady…"); await new Promise((z) => setTimeout(z, 800)); }
     $("camCount").textContent = "";
@@ -596,6 +596,7 @@ function sleepSession(silent = false) {
   idleState();
 }
 setInterval(() => {
+  if (document.hidden && !awakeUntil) return;
   if (awakeUntil && !awake() && !busy && !speaking) { sleepSession(); return; }
   if (awake() && (R.state === "listening" || R.state === "awake")) {
     const left = Math.ceil((awakeUntil - Date.now()) / 1000);

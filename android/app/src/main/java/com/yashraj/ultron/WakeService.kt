@@ -106,13 +106,27 @@ class WakeService : Service() {
         override fun onReceive(c: Context?, i: Intent?) { main.post { evaluate() } }
     }
 
-    private fun allowed(): Boolean {
-        val m = mode(this)
-        if (m == "always") return true
-        if (m == "off") return false
-        val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
-        val charging = getSystemService(android.os.BatteryManager::class.java)?.isCharging == true
-        return interactive || charging
+    /** Why the listener should rest right now (null = fine to listen). Charging always allows it. */
+    private fun restReason(): String? {
+        val pm = getSystemService(PowerManager::class.java)
+        val bm = getSystemService(android.os.BatteryManager::class.java)
+        val charging = bm?.isCharging == true
+        val interactive = pm?.isInteractive == true
+        if (Build.VERSION.SDK_INT >= 29 && (pm?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE)
+            return "Cooling down — phone is warm, wake word paused for a bit"
+        if (charging) return null
+        val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
+        if (level in 1..14 && !interactive) return "Saving battery (below 15%) — open Ultron or plug in"
+        if (pm?.isPowerSaveMode == true && !interactive) return "Battery Saver is on — wake word works while the screen is on"
+        return when (mode(this)) {
+            "always" -> null
+            "off" -> "Wake word off"
+            else -> if (interactive) null else "Resting — screen off (say \"Ultron\" when the screen is on)"
+        }
+    }
+    private fun allowed(): Boolean = restReason() == null
+    private val thermal by lazy {
+        if (Build.VERSION.SDK_INT >= 29) PowerManager.OnThermalStatusChangedListener { main.post { evaluate() } } else null
     }
 
     /** Start or rest the listener for the current screen / charging state (smart mode = no heat in your pocket). */
@@ -121,7 +135,7 @@ class WakeService : Service() {
         if (allowed()) { if (!running && speech == null) listen() }
         else if (running) {
             stopLoop()
-            state = "resting"; update(if (mode(this) == "off") "Wake word off" else "Resting — screen off (say \"Ultron\" when the screen is on)")
+            state = "resting"; update(restReason() ?: "Resting")
         }
     }
 
@@ -146,7 +160,10 @@ class WakeService : Service() {
         val f = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_LOW); addAction(Intent.ACTION_BATTERY_OKAY)
         }
+        if (Build.VERSION.SDK_INT >= 29) thermal?.let { try { getSystemService(PowerManager::class.java).addThermalStatusListener(it) } catch (_: Exception) { } }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenRx, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screenRx, f)
         thread(name = "ultron-wake-init") { prepare() }
     }
@@ -156,6 +173,7 @@ class WakeService : Service() {
     override fun onDestroy() {
         main.removeCallbacks(autoResume)
         try { unregisterReceiver(screenRx) } catch (_: Exception) { }
+        if (Build.VERSION.SDK_INT >= 29) thermal?.let { try { getSystemService(PowerManager::class.java).removeThermalStatusListener(it) } catch (_: Exception) { } }
         stopLoop()
         speech?.stop(); speech?.shutdown(); speech = null
         model?.close(); model = null
