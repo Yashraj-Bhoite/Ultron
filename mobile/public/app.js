@@ -764,6 +764,7 @@ $$("[data-pref]").forEach((el) => {
   el.addEventListener(el.type === "range" || el.tagName === "INPUT" && el.type !== "checkbox" ? "input" : "change", () => {
     prefs[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     savePrefs(); applyTheme(); syncLabels(); updateHF();
+    if (["tVoice", "depth", "tRate", "title"].includes(k)) syncNative();
     if (["tVoice", "depth", "tRate", "title", "cloudVoice"].includes(k)) { clearTimeout(prefetchVoice.t); prefetchVoice.t = setTimeout(prefetchVoice, 2500); }
   });
 });
@@ -784,6 +785,7 @@ $("testVoice").onclick = () => { cloudFail = 0; say(`Hello ${prefs.title || "Sir
 $("savePw").onclick = async () => {
   store.pw = $("pw").value.trim();
   const ok = await refreshStatus();
+  if (ok) syncNative();
   toast(ok ? "Unlocked ✓" : "That password didn't work");
   if (ok) { chime("done"); buzz(20); }
 };
@@ -977,8 +979,13 @@ if (prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 setTimeout(prefetchVoice, 3000);
 addEventListener("online", () => prefetchVoice());
+function syncNative() {
+  if (!NATIVE) return;
+  NATIVE.setAuth?.(store.pw);
+  NATIVE.setVoice?.(prefs.tVoice, Number(prefs.depth) || -12, Number(prefs.tRate) || -6, prefs.title || "Sir");
+}
 if (NATIVE) {
-  NATIVE.ready(); NATIVE.setWake(Boolean(prefs.bgWake)); renderNative();
+  NATIVE.ready(); NATIVE.setWake(Boolean(prefs.bgWake)); renderNative(); syncNative();
   $("assistBtn").onclick = () => NATIVE.setup("assistant");
   setInterval(() => { if (!$("sheet").hidden) renderNative(); }, 2000);
 }

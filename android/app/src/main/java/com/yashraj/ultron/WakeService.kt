@@ -281,7 +281,7 @@ class WakeService : Service() {
      * Recognise one spoken command offline with the same Vosk model (used on the lock screen, where
      * Google's recognizer often refuses). Partial text goes to [partial]; [done] gets the final text ("" = silence).
      */
-    fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit) {
+    fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit, grammar: String? = null, timeoutMs: Int = 9000) {
         main.post {
             val m = model ?: run { done("!nomodel"); return@post }
             conversation = true
@@ -293,7 +293,7 @@ class WakeService : Service() {
                 if (!finished) { finished = true; main.post { speech?.stop(); speech?.shutdown(); speech = null; done(text) } }
             }
             try {
-                val rec = Recognizer(m, 16000f)
+                val rec = if (grammar != null) Recognizer(m, 16000f, grammar) else Recognizer(m, 16000f)
                 state = "command"
                 speech = SpeechService(rec, 16000f).also {
                     it.startListening(object : RecognitionListener {
@@ -303,7 +303,7 @@ class WakeService : Service() {
                         override fun onFinalResult(h: String?) { finish(text(h, "text")) }
                         override fun onError(e: Exception?) { finish("") }
                         override fun onTimeout() { finish("") }
-                    }, 9000)
+                    }, timeoutMs)
                 }
             } catch (e: Exception) { Log.w(TAG, "command listen failed", e); finish("") }
             main.postDelayed(autoResume, 90000)

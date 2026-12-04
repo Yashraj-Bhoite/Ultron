@@ -6,7 +6,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -31,6 +33,8 @@ object CallAssistant {
         "com.google.android.dialer", "com.android.dialer", "com.android.server.telecom",
         "com.samsung.android.incallui", "com.android.incallui",
     )
+    // Small offline vocabulary for call commands: fast and accurate, works while the phone rings.
+    private const val CALL_GRAMMAR = "[\"answer\", \"answer it\", \"accept\", \"pick up\", \"receive\", \"yes\", \"decline\", \"reject\", \"cut\", \"cut it\", \"busy\", \"no\", \"ignore\", \"screen\", \"screen it\", \"who is it\", \"[unk]\"]"
     private val ANSWER = Regex("\\b(answer|accept|pick( it)? up|receive|attend|haan|uthao|utha lo|yes|connect)\\b", RegexOption.IGNORE_CASE)
     private val DECLINE = Regex("\\b(decline|reject|cut|busy|ignore|no|nahi|mat|later|disconnect)\\b", RegexOption.IGNORE_CASE)
     private val SCREEN = Regex("\\b(screen|who is it|kaun|ask (him|her|them)|find out)\\b", RegexOption.IGNORE_CASE)
@@ -53,8 +57,10 @@ object CallAssistant {
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) tts?.apply {
                 language = Locale("en", "IN")
-                setPitch(0.78f); setSpeechRate(1.0f)
-                voices?.firstOrNull { it.locale.country == "IN" && it.name.contains("male", true) && !it.isNetworkConnectionRequired }?.let { voice = it }
+                setPitch(0.72f); setSpeechRate(0.95f)
+                // Google's male voices (their names don't say "male"): en-IN end/ene, en-US iom/iol/tpd, en-GB rjs/gbd
+                val male = Regex("en-in-x-(end|ene)|en-us-x-(iom|iol|tpd)|en-gb-x-(rjs|gbd)", RegexOption.IGNORE_CASE)
+                voices?.filter { male.containsMatchIn(it.name) }?.sortedBy { if (it.locale.country == "IN") 0 else 1 }?.firstOrNull()?.let { voice = it }
             }
         }
     }
@@ -77,7 +83,7 @@ object CallAssistant {
     fun onRemoved(ctx: Context, key: String) {
         if (ringing?.key != key) return
         ringing = null
-        stopListening(); restoreRing(ctx)
+        stopListening(); restoreRing(ctx); restoreVolume(ctx)
         WakeService.instance?.resumeWake()
     }
 
@@ -85,9 +91,49 @@ object CallAssistant {
         init(ctx)
         WakeService.instance?.pauseWake(45000)
         muteRing(ctx)
+        louder(ctx)
         tries = 0
         val spoken = name.replace(Regex("[+\\d]{6,}")) { m -> m.value.toCharArray().joinToString(" ") }
-        say(ctx, "Sir, $spoken is calling. Answer or decline?") { listen(ctx) }
+        val p = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE)
+        val title = p.getString("title", "Sir") ?: "Sir"
+        val line = "$title, $spoken is calling. Answer or decline?"
+        sayUltron(ctx, line) { listen(ctx) }
+    }
+
+    /** Ultron's deep cloud voice for the announcement; falls back to the phone voice after 3.5 s. */
+    private fun sayUltron(ctx: Context, text: String, then: () -> Unit) {
+        val p = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE)
+        val key = p.getString("auth", "") ?: ""
+        if (key.isBlank()) { say(ctx, text, then); return }
+        var settled = false
+        val fallback = Runnable { if (!settled) { settled = true; say(ctx, text, then) } }
+        main.postDelayed(fallback, 3500)
+        Thread {
+            try {
+                val body = org.json.JSONObject().put("text", text).put("voice", p.getString("tVoice", "en-US-ChristopherNeural"))
+                    .put("pitch", p.getInt("depth", -12)).put("rate", p.getInt("tRate", -6)).toString()
+                val c = java.net.URL(MainActivity.HOME.substringBefore("/?") + "/api/tts").openConnection() as java.net.HttpURLConnection
+                c.requestMethod = "POST"; c.connectTimeout = 3000; c.readTimeout = 4000; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("x-ultron-key", key)
+                c.outputStream.use { it.write(body.toByteArray()) }
+                if (c.responseCode != 200) throw IllegalStateException("tts ${c.responseCode}")
+                val f = java.io.File(ctx.cacheDir, "ultron-call.mp3")
+                c.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+                main.post {
+                    if (settled) return@post
+                    settled = true; main.removeCallbacks(fallback)
+                    try {
+                        MediaPlayer().apply {
+                            setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                            setDataSource(f.absolutePath)
+                            setOnCompletionListener { it.release(); then() }
+                            setOnErrorListener { mp, _, _ -> mp.release(); then(); true }
+                            prepare(); start()
+                        }
+                    } catch (_: Exception) { say(ctx, text, then) }
+                }
+            } catch (e: Exception) { Log.w(TAG, "cloud voice failed", e); main.post(fallback) }
+        }.start()
     }
 
     private fun say(ctx: Context, text: String, then: () -> Unit) {
@@ -103,6 +149,11 @@ object CallAssistant {
 
     private fun listen(ctx: Context) {
         if (ringing == null) return
+        val svc = WakeService.instance
+        if (svc != null && WakeService.modelReady(ctx)) {
+            svc.listenCommand(partial = { }, done = { t -> main.post { decide(ctx, if (t.startsWith("!")) "" else t) } }, grammar = CALL_GRAMMAR, timeoutMs = 6000)
+            return
+        }
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
             !SpeechRecognizer.isRecognitionAvailable(ctx)) { restoreRing(ctx); return }
         stopListening()
@@ -130,14 +181,14 @@ object CallAssistant {
         val call = ringing ?: run { restoreRing(ctx); return }
         Log.i(TAG, "heard: $said")
         when {
-            ANSWER.containsMatchIn(said) -> { restoreRing(ctx); press(ctx, call.answer, answer = true) }
-            DECLINE.containsMatchIn(said) -> { restoreRing(ctx); press(ctx, call.decline, answer = false) }
+            ANSWER.containsMatchIn(said) -> { restoreRing(ctx); restoreVolume(ctx); press(ctx, call.answer, answer = true); WakeService.instance?.pauseWake(60 * 60 * 1000L) }
+            DECLINE.containsMatchIn(said) -> { restoreRing(ctx); restoreVolume(ctx); press(ctx, call.decline, answer = false); WakeService.instance?.resumeWake() }
             SCREEN.containsMatchIn(said) -> {
                 restoreRing(ctx)
                 say(ctx, "Tap Screen call, sir. Google will ask who is calling and why.") {}
             }
             tries++ < 1 -> say(ctx, "Answer or decline, sir?") { listen(ctx) }
-            else -> restoreRing(ctx) // let it ring normally
+            else -> { restoreRing(ctx); restoreVolume(ctx) } // let it ring normally
         }
     }
 
@@ -155,6 +206,20 @@ object CallAssistant {
     }
 
     private fun stopListening() { try { stt?.destroy() } catch (_: Exception) { }; stt = null }
+
+    private var savedVolume = -1
+    private fun louder(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(AudioManager::class.java)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC); val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (cur < max * 0.75) { savedVolume = cur; am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.75).toInt(), 0) }
+        } catch (_: Exception) { }
+    }
+    private fun restoreVolume(ctx: Context) {
+        if (savedVolume < 0) return
+        try { ctx.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0) } catch (_: Exception) { }
+        savedVolume = -1
+    }
 
     private fun muteRing(ctx: Context) {
         try {

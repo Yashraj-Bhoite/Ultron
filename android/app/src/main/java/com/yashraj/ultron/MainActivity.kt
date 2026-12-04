@@ -323,6 +323,11 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openApp(name: String): String = onMain { PhoneActions.openApp(this@MainActivity, name) } ?: ""
         /** Calls, texts, alarms, timers, navigation, torch, volume, music, camera, settings (see PhoneActions). */
         @JavascriptInterface fun action(json: String): String = onMain { PhoneActions.run(this@MainActivity, json) } ?: "!Phone busy, try again."
+        /** The app password + voice choices, so call announcements can use Ultron's voice even when the app is closed. */
+        @JavascriptInterface fun setAuth(key: String) { prefs.edit().putString("auth", key).apply() }
+        @JavascriptInterface fun setVoice(voice: String, depth: Int, rate: Int, title: String) {
+            prefs.edit().putString("tVoice", voice).putInt("depth", depth).putInt("tRate", rate).putString("title", title.take(20).ifBlank { "Sir" }).apply()
+        }
         @JavascriptInterface fun setCalls(on: Boolean) { prefs.edit().putBoolean("calls", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
