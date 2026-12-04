@@ -20,6 +20,9 @@ import android.util.Log
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import org.vosk.android.RecognitionListener
 import org.vosk.android.SpeechService
 import java.io.File
@@ -34,7 +37,7 @@ import kotlin.concurrent.thread
  * requires for background microphone use. Nothing is recorded or sent anywhere: audio stays on
  * the phone until Ultron is woken, then the normal speech recognizer takes over.
  */
-class WakeService : Service(), RecognitionListener {
+class WakeService : Service() {
 
     companion object {
         private const val TAG = "UltronWake"
@@ -68,7 +71,9 @@ class WakeService : Service(), RecognitionListener {
 
     private val main = Handler(Looper.getMainLooper())
     private var model: Model? = null
-    private var speech: SpeechService? = null
+    private var speech: SpeechService? = null       // offline command recognizer (lock screen)
+    @Volatile private var running = false             // gated wake-word loop
+    private var loop: Thread? = null
     private var lastWake = 0L
     // Keeps the CPU running the wake-word listener while the screen is off (hours on the lock screen).
     private val cpu: PowerManager.WakeLock by lazy {
@@ -101,6 +106,7 @@ class WakeService : Service(), RecognitionListener {
 
     override fun onDestroy() {
         main.removeCallbacks(autoResume)
+        stopLoop()
         speech?.stop(); speech?.shutdown(); speech = null
         model?.close(); model = null
         try { if (cpu.isHeld) cpu.release() } catch (_: Exception) { }
@@ -158,18 +164,67 @@ class WakeService : Service(), RecognitionListener {
 
     // ---- listening ------------------------------------------------------------------
 
+    /**
+     * Low-heat wake word: the microphone is read in 100 ms chunks and the recognizer only runs while
+     * someone is actually speaking (plus a short pre-roll), so a quiet room costs almost no CPU.
+     */
     private fun listen() {
         val m = model ?: return
-        if (speech != null) return
-        try {
-            val rec = Recognizer(m, 16000f, GRAMMAR)
-            speech = SpeechService(rec, 16000f).also { it.startListening(this) }
-            try { if (!cpu.isHeld) cpu.acquire() } catch (_: Exception) { }
-            state = "listening"; update("Say \"Ultron\" anytime")
-        } catch (e: Exception) {
-            Log.e(TAG, "listen failed", e); state = "error: microphone busy"; update("Microphone busy — will retry")
-            main.postDelayed(autoResume, 15000)
+        if (running || speech != null) return
+        running = true
+        try { if (!cpu.isHeld) cpu.acquire() } catch (_: Exception) { }
+        state = "listening"; update("Say \"Ultron\" anytime")
+        loop = thread(name = "ultron-wake") {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val rate = 16000; val chunk = 1600
+            var rec: Recognizer? = null
+            var ar: AudioRecord? = null
+            try {
+                rec = Recognizer(m, rate.toFloat(), GRAMMAR)
+                val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                @Suppress("MissingPermission")
+                ar = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, maxOf(min, chunk * 2 * 4))
+                if (ar.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("microphone busy")
+                ar.startRecording()
+                val buf = ShortArray(chunk)
+                val pre = ArrayDeque<ShortArray>()
+                var noise = 200.0
+                var hot = 0
+                while (running) {
+                    val n = ar.read(buf, 0, chunk)
+                    if (n <= 0) { if (n < 0) throw IllegalStateException("microphone stopped ($n)"); continue }
+                    var sum = 0.0
+                    for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
+                    val rms = Math.sqrt(sum / n)
+                    noise = if (rms < noise) noise * 0.9 + rms * 0.1 else noise * 0.995 + rms * 0.005 // slow noise floor
+                    if (rms > maxOf(noise * 2.5, 250.0)) {
+                        if (hot == 0) { for (p in pre) rec.acceptWaveForm(p, p.size); pre.clear() }
+                        hot = 12 // keep listening 1.2 s after the last loud sound
+                    }
+                    if (hot > 0) {
+                        hot--
+                        if (rec.acceptWaveForm(buf, n)) check(rec.result) else check(rec.partialResult)
+                        if (hot == 0) { check(rec.finalResult); rec.reset() }
+                    } else {
+                        pre.addLast(buf.copyOf(n)); if (pre.size > 5) pre.removeFirst()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "wake loop stopped", e)
+                if (running) { state = "error: microphone busy"; update("Microphone busy — will retry"); main.postDelayed(autoResume, 8000) }
+            } finally {
+                running = false
+                try { ar?.stop() } catch (_: Exception) { }
+                ar?.release(); rec?.close()
+            }
         }
+    }
+
+    private fun stopLoop() {
+        running = false
+        try { loop?.join(600) } catch (_: Exception) { }
+        loop = null
     }
 
     /**
@@ -179,6 +234,7 @@ class WakeService : Service(), RecognitionListener {
     fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit) {
         main.post {
             val m = model ?: run { done("!nomodel"); return@post }
+            stopLoop()
             speech?.stop(); speech?.shutdown(); speech = null
             main.removeCallbacks(autoResume)
             var finished = false
@@ -206,6 +262,7 @@ class WakeService : Service(), RecognitionListener {
     /** Free the microphone for the normal speech recognizer (or while Ultron speaks). */
     fun pauseWake(maxMs: Long = 90000) {
         main.post {
+            stopLoop()
             speech?.stop(); speech?.shutdown(); speech = null
             if (state == "listening") { state = "paused"; update("Ultron is active") }
             main.removeCallbacks(autoResume)
@@ -216,7 +273,7 @@ class WakeService : Service(), RecognitionListener {
     fun resumeWake() {
         main.post {
             main.removeCallbacks(autoResume)
-            if (model != null && speech == null) listen()
+            if (model != null && speech == null && !running) listen()
         }
     }
 
@@ -260,16 +317,6 @@ class WakeService : Service(), RecognitionListener {
         }
     }
 
-    // Vosk callbacks (background thread)
-    override fun onPartialResult(hypothesis: String?) = check(hypothesis)
-    override fun onResult(hypothesis: String?) = check(hypothesis)
-    override fun onFinalResult(hypothesis: String?) = check(hypothesis)
-    override fun onError(exception: Exception?) {
-        Log.w(TAG, "vosk error", exception)
-        speech = null; state = "error: listening stopped"
-        main.postDelayed(autoResume, 5000)
-    }
-    override fun onTimeout() { speech = null; main.postDelayed(autoResume, 1000) }
 
     // ---- notifications ----------------------------------------------------------------
 

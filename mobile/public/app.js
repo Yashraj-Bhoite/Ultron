@@ -97,16 +97,16 @@ function draw(now) {
   requestAnimationFrame(draw);
   if (document.hidden) return;
   const idle = R.state === "idle" || prefs.calm;
-  if (now - lastFrame < (idle ? 33 : 16)) return; // 30 fps at rest, 60 fps when active
+  if (now - lastFrame < (idle ? 50 : 33)) return; // 20 fps at rest, 30 fps when active: cool and smooth
   lastFrame = now;
-  const dpr = Math.min(devicePixelRatio || 1, 1.5);
+  const dpr = Math.min(devicePixelRatio || 1, NATIVE ? 1.25 : 1.5);
   const w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   cx.setTransform(dpr, 0, 0, dpr, 0, 0);
   cx.clearRect(0, 0, w, h);
   const calm = prefs.calm;
   const dt = calm ? 0.4 : 1;
-  R.t += 0.033 * dt * (idle ? 1 : 0.5);
+  R.t += (idle ? 0.05 : 0.033) * dt;
   const target = { idle: 0.16 + 0.04 * Math.sin(R.t * 1.4), listening: 0.62 + Math.random() * 0.25, thinking: 0.48,
     speaking: 0.4 + R.pulse * 0.5, awake: 0.3 + 0.06 * Math.sin(R.t * 3) }[R.state] ?? 0.2;
   R.level += (target - R.level) * 0.08;
@@ -696,7 +696,11 @@ $("connectGoogle").onclick = async () => {
   try { const { url } = await api("/api/google-auth"); if (url) location.href = url; } catch (e) { toast(e.message); }
 };
 $("connectIG").onclick = async () => {
-  try { const { url } = await api("/api/ig-auth"); if (url) location.href = url; } catch (e) { toast(e.message); }
+  try { const { url } = await api("/api/ig-auth"); if (url) location.href = url; }
+  catch {
+    add("model", "Instagram needs a one-time setup before this button works: switch your Instagram to a free Creator account, then a free Meta developer app is created for Ultron. Ask me to set up Instagram and I'll guide you step by step.");
+    closeSettings();
+  }
 };
 $("clearChat").onclick = () => { store.history = []; $("feed").innerHTML = ""; document.body.classList.remove("chatting"); toast("Conversation cleared"); };
 $("resetPrefs").onclick = () => { localStorage.removeItem("ultron_prefs"); location.reload(); };
