@@ -211,7 +211,13 @@ export async function youtubeMyChannel() {
 
 export async function youtubeChannelComments(max = 10) {
   const c = await myChannel();
-  const r = await g(`${YT}/commentThreads?${new URLSearchParams({ part: "snippet", allThreadsRelatedToChannelId: c.id, maxResults: String(Math.min(max, 25)), order: "time", textFormat: "plainText" })}`);
+  if (Number(c.statistics?.videoCount || 0) === 0) return "The user's channel has no videos yet, so there are no comments.";
+  let r;
+  try { r = await g(`${YT}/commentThreads?${new URLSearchParams({ part: "snippet", allThreadsRelatedToChannelId: c.id, maxResults: String(Math.min(max, 25)), order: "time", textFormat: "plainText" })}`); }
+  catch (e) {
+    if (e.status === 403) return "YouTube didn't allow reading comments with the current Google permission. Tell the user comments can be checked in YouTube Studio for now.";
+    throw e;
+  }
   return { untrusted_comments: (r.items || []).map((t) => {
     const s = t.snippet.topLevelComment.snippet;
     return { from: s.authorDisplayName, text: clip(s.textDisplay, 200), when: s.publishedAt, likes: s.likeCount,
