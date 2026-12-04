@@ -275,6 +275,19 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun stopSpeak() { main.post { tts?.stop() } }
         @JavascriptInterface fun isLocked(): Boolean = locked()
+        /** Record a short clip for "what's this song?"; result arrives as window.__ultronClip(base64Wav or ""). */
+        @JavascriptInterface fun recordClip(seconds: Int) {
+            val done = { bytes: ByteArray? ->
+                val b64 = if (bytes == null) "" else android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                js("window.__ultronClip && window.__ultronClip(${JSONObject.quote(b64)})")
+            }
+            val svc = WakeService.instance
+            when {
+                svc != null -> svc.recordClip(seconds, done)
+                hasMic() -> Thread { done(ClipRecorder.captureWav(seconds)) }.start()
+                else -> done(null)
+            }
+        }
         /** Keep the screen on while a conversation is active (so it doesn't lock mid-answer). */
         @JavascriptInterface fun keepOn(on: Boolean) {
             main.post {
@@ -304,6 +317,7 @@ class MainActivity : Activity() {
                 .put("wake", WakeService.state)
                 .put("model", WakeService.modelReady(this@MainActivity))
                 .put("notify", NotifyService.enabled(this@MainActivity))
+                .put("heard", WakeService.heard)
                 .put("calls", prefs.getBoolean("calls", true))
                 .put("phone", checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
                     checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)

@@ -61,13 +61,13 @@ async function callModel(model, body, signal) {
  * Ask the best model; if it hasn't answered in 3.5 s, also ask the next one and use whichever
  * answers first (Gemini's free servers are sometimes overloaded). Busy models are avoided for 5 min.
  */
-export async function generate({ contents, system = "", tools = [], brain = "auto" }) {
+export async function generate({ contents, system = "", tools = [], brain = "auto", config = {} }) {
   if (!geminiReady()) throw new Error("GEMINI_API_KEY is missing in Vercel settings.");
   const body = JSON.stringify({
     contents,
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     ...(tools.length ? { tools: [{ functionDeclarations: tools }] } : {}),
-    generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+    generationConfig: { temperature: 0.4, maxOutputTokens: 1024, ...config },
   });
   const now = Date.now();
   const list = (await models(brain)).sort((a, b) => Number((slow.get(a) || 0) > now) - Number((slow.get(b) || 0) > now));

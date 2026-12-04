@@ -59,6 +59,7 @@ export const TOOLS = [
     { kind: { type: "string", enum: ["alarm", "timer", "navigate", "torch", "volume", "play_music", "camera", "settings"] },
       time: str, seconds: int, label: str, place: str, mode: str, on: { type: "boolean" }, percent: int, query: str, app: str, page: str }, ["kind"]),
   fn("search_in_app", "Search inside an app on the phone: youtube, play store, maps, spotify, amazon, flipkart, google, instagram.", { app: str, query: str }, ["app", "query"]),
+  fn("identify_song", "Listen to music playing near the phone (or the user singing) and tell the song's name. Use for 'what song is this', 'which song is playing', 'find this song'."),
   fn("send_sms", "Prepare a text message (SMS) to a phone contact by name or number. The user must confirm.", { to: str, text: str }, ["to", "text"]),
 ];
 
@@ -168,6 +169,9 @@ async function runTool(name, a, ctx) {
       ctx.actions.push({ open: `tel:+${num}` });
       return `Calling ${a.to}.`;
     }
+    case "identify_song":
+      ctx.actions.push({ song: true });
+      return "The phone will now listen to the music for 10 seconds and name the song. Say only one short line like 'Listening to the song now.'";
     case "open_app": {
       if (!ctx.phone?.app) return "Opening phone apps works in the Ultron Android app. Tell the user to install it from the website.";
       ctx.actions.push({ app: clip(a.name, 60), leave: true });

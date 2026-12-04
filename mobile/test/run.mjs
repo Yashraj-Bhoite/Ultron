@@ -28,6 +28,7 @@ globalThis.fetch = async (url, opts = {}) => {
   if (url.includes("/messages?")) return j({ messages: [{ id: "m1" }, { id: "m2" }] });
   if (url.includes("/messages/m") && url.includes("format=metadata")) return j({ snippet: "Sale!", labelIds: ["UNREAD"], payload: { headers: [{ name: "From", value: "Shop <s@x.com>" }, { name: "Subject", value: "50% off" }] } });
   if (url.includes("/trash")) return j({});
+  if (url.includes("youtube/v3/search")) return j({ items: [{ id: { videoId: "abc123" }, snippet: { title: "Kesariya - Brahmastra", channelTitle: "Sony Music" } }] });
   throw new Error("unexpected " + url);
 };
 const call = (fc) => ({ candidates: [{ content: { role: "model", parts: [{ functionCall: fc }] } }] });
@@ -117,4 +118,16 @@ const t0 = Date.now();
 script = [{ hang: true }, text("Backup model here.")];
 r = await run(chat, { message: "hi" });
 assert.equal(r.body.reply, "Backup model here."); assert.ok(Date.now() - t0 >= 3400 && Date.now() - t0 < 6000);
+// song recognition: Gemini hears the song, YouTube finds it
+const song = (await import("../api/song.js")).default;
+script = [text('{"title":"Kesariya","artist":"Arijit Singh","language":"Hindi","confidence":0.92,"lyrics_heard":"kesariya tera ishq hai piya"}')];
+r = await run(song, { audio: "A".repeat(5000) });
+assert.equal(r.body.found, true); assert.equal(r.body.title, "Kesariya");
+assert.equal(r.body.video.url, "https://www.youtube.com/watch?v=abc123");
+const songReq = JSON.parse(calls.filter((c) => c.url.includes("generateContent")).at(-1).opts.body);
+assert.equal(songReq.contents[0].parts[0].inlineData.mimeType, "audio/wav");
+assert.equal(songReq.generationConfig.responseMimeType, "application/json");
+script = [text('{"title":"","artist":"","confidence":0,"lyrics_heard":""}')];
+r = await run(song, { audio: "A".repeat(5000) });
+assert.equal(r.body.found, false);
 console.log("ultron mobile tests ok");

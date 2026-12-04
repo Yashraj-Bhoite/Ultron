@@ -110,6 +110,7 @@ object PhoneActions {
             "play" -> play(a, x.optString("query"), x.optString("app"))
             "camera" -> view(a, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Camera")
             "settings" -> settings(a, x.optString("page"))
+            "songsearch" -> songSearch(a)
             else -> "!I can't do that on the phone yet."
         }
     } catch (e: Exception) { "!That didn't work: ${e.message?.take(80)}" }
@@ -200,6 +201,13 @@ object PhoneActions {
         }
         return try { view(a, i, "music"); "Playing $query." }
         catch (_: Exception) { view(a, Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=${Uri.encode(query)}")), "YouTube Music") }
+    }
+
+    /** Google's own "What's this song?" (also works by humming). */
+    private fun songSearch(a: Activity): String = try {
+        view(a, Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH"), "Google song search")
+    } catch (_: Exception) {
+        view(a, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=what%27s+this+song")), "Google")
     }
 
     private fun settings(a: Activity, page: String): String {

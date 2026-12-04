@@ -217,7 +217,94 @@ function addAction(url) {
   b.onclick = () => openUrl(url, true);
   $("feed").appendChild(b); $("feed").scrollTop = $("feed").scrollHeight;
 }
+// ---------------- "what's this song?" ----------------
+const SONG_RE = /\b(what('?s| is) (this|that|the) song|which song is (this|playing)|(identify|recogni[sz]e|find|search|play) (this|the|that) song|name (of )?(this|that) song|song (ka )?naam|ye (kaun ?sa|konsa) (gaana|song))\b/i;
+let lastSong = null; // { video, at } or { miss: true, at }
+
+function wavFromFloat(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, samples.length * 2, true);
+  samples.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 0x7fff, true));
+  let bin = ""; const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function recordClip(seconds) {
+  if (NATIVE) {
+    return new Promise((res) => {
+      const t = setTimeout(() => { window.__ultronClip = null; res(""); }, (seconds + 8) * 1000);
+      window.__ultronClip = (b64) => { clearTimeout(t); window.__ultronClip = null; res(b64 || ""); };
+      NATIVE.recordClip(seconds);
+    });
+  }
+  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }).then((stream) =>
+    new Promise((res) => {
+      const rec = new MediaRecorder(stream); const parts = [];
+      rec.ondataavailable = (e) => parts.push(e.data);
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        try {
+          const raw = await audioCtx().decodeAudioData(await new Blob(parts).arrayBuffer());
+          const off = new OfflineAudioContext(1, Math.ceil(raw.duration * 16000), 16000);
+          const src = off.createBufferSource(); src.buffer = raw; src.connect(off.destination); src.start();
+          res(wavFromFloat((await off.startRendering()).getChannelData(0), 16000));
+        } catch { res(""); }
+      };
+      rec.start(); setTimeout(() => rec.stop(), seconds * 1000);
+    })).catch(() => "");
+}
+
+async function songFlow() {
+  if (busy) return;
+  busy = true; stopListening(); stopSpeaking();
+  NATIVE?.keepOn?.(true); if (awake()) touch();
+  const secs = 10; const end = Date.now() + secs * 1000;
+  setState("listening", "LISTENING TO MUSIC", "Hold the phone towards the music…");
+  const tick = setInterval(() => { $("stateLabel").textContent = `LISTENING TO MUSIC · ${Math.max(0, Math.ceil((end - Date.now()) / 1000))}s`; R.pulse = 0.6 + Math.random() * 0.4; }, 250);
+  logEvent("song: recording");
+  const audio = await recordClip(secs);
+  clearInterval(tick);
+  let reply;
+  if (!audio) reply = "I couldn't use the microphone to listen to the song.";
+  else {
+    setState("thinking", "IDENTIFYING", "Recognising the song…"); typing(true);
+    try {
+      const out = await api("/api/song", { audio });
+      typing(false);
+      if (out.found) {
+        const confident = out.title && out.confidence >= 0.45;
+        const name = confident ? `"${out.title}"${out.artist ? ` by ${out.artist}` : ""}` : `"${out.video?.title}"`;
+        reply = `${confident ? "That's" : "I think it's"} ${name}. Should I play it?`;
+        lastSong = { video: out.video, query: confident ? `${out.title} ${out.artist}` : out.video?.title, at: Date.now() };
+      } else {
+        reply = "I couldn't recognise that song. Should I open Google's song search? You can hum it there too.";
+        lastSong = { miss: true, at: Date.now() };
+      }
+      logEvent(`song: ${out.found ? out.title || out.video?.title : "not found"}${out.error ? ` (${out.error})` : ""}`);
+    } catch (e) { typing(false); reply = e.message; }
+  }
+  store.history = [...store.history, { role: "user", text: "What's this song?" }, { role: "model", text: reply }];
+  add("model", reply, { animate: true });
+  if (lastSong?.video) addAction(lastSong.video.url);
+  busy = false;
+  await say(reply);
+  if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
+}
+
+function playLastSong(text) {
+  const s = lastSong; lastSong = null;
+  if (s.miss) { runAction({ native: { type: "songsearch" } }); return true; }
+  if (/spotify/i.test(text)) { runAction({ native: { type: "play", query: s.query, app: "spotify" } }); return true; }
+  if (s.video) { openUrl(s.video.url, true); return true; }
+  return false;
+}
+
 function runAction(a) {
+  if (a.song) return void songFlow();
   if (a.app) {
     if (!NATIVE) return toast("Opening phone apps works in the Ultron Android app");
     const got = NATIVE.openApp(a.app);
@@ -462,6 +549,14 @@ async function ask(text) {
   text = text.trim();
   if (!text || busy) return;
   if (!store.pw) { openSettings("general"); toast("Enter your app password first"); return; }
+  if (SONG_RE.test(text)) { add("user", text); return songFlow(); }
+  if (lastSong && Date.now() - lastSong.at < 120000 && /^(yes|yeah|yep|haan|ha|sure|ok(ay)?|play|chala|bajao)\b/i.test(text)) {
+    add("user", text);
+    const msg = lastSong.miss ? "Opening Google's song search." : "Playing it now.";
+    add("model", msg); await say(msg); playLastSong(text);
+    if (NATIVE) { sleepSession(true); NATIVE.idle(); }
+    return;
+  }
   if (pending && prefs.voiceConfirm && YES.test(text)) return decide(true);
   if (pending && NO.test(text)) return decide(false);
   if (pending) decide(false, true);
@@ -812,7 +907,8 @@ function renderNative() {
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
     row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube, calls", "notify") +
     row(s.phone, "Contacts, calls & SMS", "Call or text anyone by name", "phone") +
-    row(/listening|paused/.test(s.wake), "Wake word", s.wake, "permissions");
+    row(/listening|paused|command/.test(s.wake), "Wake word", s.wake, "permissions") +
+    `<p class="note" style="margin:4px 2px 0">Wake listener last heard: ${esc(s.heard || "nothing yet")}</p>`;
   $$("[data-setup]", card).forEach((b) => (b.onclick = () => NATIVE.setup(b.dataset.setup)));
   const ct = $("callsToggle"); if (ct) { ct.checked = s.calls !== false; ct.onchange = () => NATIVE.setCalls(ct.checked); }
 }

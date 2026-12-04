@@ -49,7 +49,9 @@ class WakeService : Service() {
 
         // How "Ultron" is usually heard by the small model (it isn't a dictionary word).
         private const val GRAMMAR = "[\"ultra on\", \"ultra\", \"ultron\", \"electron\", \"alter on\", \"all tron\", \"hey ultra\", \"[unk]\"]"
-        private val WAKE = Regex("\\b(ultra|ultron|electron|alter on|all tron)\\b")
+        // Ways the offline model writes "Ultron" (it isn't a dictionary word).
+        private val WAKE = Regex("\\b(ultra ?on|ultron|ultra|altron|alter ?on|all ?tron|electron|ultan|ulton|alton|ultra one|old ron|ultron's)\\b")
+        @Volatile var heard: String = "" // last phrases the wake listener heard (diagnostics)
 
         @Volatile var instance: WakeService? = null
         @Volatile var state: String = "off"     // off | downloading 42% | loading | listening | paused | error ...
@@ -180,7 +182,7 @@ class WakeService : Service() {
             var rec: Recognizer? = null
             var ar: AudioRecord? = null
             try {
-                rec = Recognizer(m, rate.toFloat(), GRAMMAR)
+                rec = Recognizer(m, rate.toFloat()) // open vocabulary: catches "Ultron" however it is spelled
                 val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 @Suppress("MissingPermission")
                 ar = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
@@ -189,7 +191,7 @@ class WakeService : Service() {
                 ar.startRecording()
                 val buf = ShortArray(chunk)
                 val pre = ArrayDeque<ShortArray>()
-                var noise = 200.0
+                var noise = 60.0
                 var hot = 0
                 while (running) {
                     val n = ar.read(buf, 0, chunk)
@@ -198,7 +200,7 @@ class WakeService : Service() {
                     for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
                     val rms = Math.sqrt(sum / n)
                     noise = if (rms < noise) noise * 0.9 + rms * 0.1 else noise * 0.995 + rms * 0.005 // slow noise floor
-                    if (rms > maxOf(noise * 2.5, 250.0)) {
+                    if (rms > maxOf(noise * 2.0, 70.0)) { // phone mics are quiet: low, adaptive threshold
                         if (hot == 0) { for (p in pre) rec.acceptWaveForm(p, p.size); pre.clear() }
                         hot = 12 // keep listening 1.2 s after the last loud sound
                     }
@@ -259,6 +261,17 @@ class WakeService : Service() {
         }
     }
 
+    /** Record [seconds] of audio (16 kHz mono WAV) for song recognition; the wake word pauses meanwhile. */
+    fun recordClip(seconds: Int, done: (ByteArray?) -> Unit) {
+        main.post {
+            stopLoop()
+            speech?.stop(); speech?.shutdown(); speech = null
+            main.removeCallbacks(autoResume)
+            main.postDelayed(autoResume, 90000)
+            thread(name = "ultron-clip") { done(ClipRecorder.captureWav(seconds)) }
+        }
+    }
+
     /** Free the microphone for the normal speech recognizer (or while Ultron speaks). */
     fun pauseWake(maxMs: Long = 90000) {
         main.post {
@@ -278,7 +291,9 @@ class WakeService : Service() {
     }
 
     private fun check(json: String?) {
-        val text = try { JSONObject(json ?: "{}").optString("text").ifEmpty { JSONObject(json ?: "{}").optString("partial") } } catch (_: Exception) { "" }
+        val obj = try { JSONObject(json ?: "{}") } catch (_: Exception) { JSONObject() }
+        val text = obj.optString("text").ifEmpty { obj.optString("partial") }
+        if (obj.optString("text").isNotBlank()) heard = (obj.optString("text") + " | " + heard).take(160)
         if (text.isBlank() || !WAKE.containsMatchIn(text)) return
         val now = System.currentTimeMillis()
         if (now - lastWake < 2500) return
@@ -343,5 +358,37 @@ class WakeService : Service() {
 
     private fun update(text: String) {
         try { getSystemService(NotificationManager::class.java).notify(NOTE_ID, note(text)) } catch (_: Exception) { }
+    }
+}
+
+/** Short microphone clip as a 16 kHz mono WAV (used for song recognition). */
+object ClipRecorder {
+    private const val TAG = "UltronClip"
+
+    fun captureWav(seconds: Int): ByteArray? {
+        val rate = 16000
+        val total = rate * seconds.coerceIn(3, 15)
+        val pcm = ShortArray(total)
+        var ar: AudioRecord? = null
+        return try {
+            val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            @Suppress("MissingPermission")
+            ar = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 32000))
+            ar.startRecording()
+            var got = 0
+            while (got < total) { val n = ar.read(pcm, got, minOf(1600, total - got)); if (n <= 0) break; got += n }
+            wav(pcm, got, rate)
+        } catch (e: Exception) { Log.w(TAG, "clip failed", e); null }
+        finally { try { ar?.stop() } catch (_: Exception) { }; ar?.release() }
+    }
+
+    private fun wav(pcm: ShortArray, n: Int, rate: Int): ByteArray {
+        val data = n * 2
+        val b = java.nio.ByteBuffer.allocate(44 + data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36 + data).put("WAVE".toByteArray())
+        b.put("fmt ".toByteArray()).putInt(16).putShort(1.toShort()).putShort(1.toShort()).putInt(rate).putInt(rate * 2).putShort(2.toShort()).putShort(16.toShort())
+        b.put("data".toByteArray()).putInt(data)
+        for (i in 0 until n) b.putShort(pcm[i])
+        return b.array()
     }
 }
