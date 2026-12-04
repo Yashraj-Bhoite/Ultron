@@ -19,6 +19,7 @@ globalThis.fetch = async (url, opts = {}) => {
     { name: "models/gemini-3.1-flash-tts", supportedGenerationMethods: ["generateContent"] },
     { name: "models/text-embedding-005", supportedGenerationMethods: ["embedContent"] } ] });
   if (url.includes("generativelanguage")) {
+    if (script[0]?.hang) { script.shift(); return new Promise((_, rej) => opts.signal?.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" })))); }
     const item = script.shift();
     if (item?.status) return j({ error: { message: item.msg } }, item.status);
     return j(item);
@@ -111,4 +112,9 @@ script = [{ status: 404, msg: "This model is no longer available to new users" }
 r = await run(chat, { message: "hello" });
 assert.equal(r.body.reply, "Still here, sir."); assert.equal(r.body.model, "gemini-2.5-flash-lite");
 assert.ok(!(await models("fast")).includes("gemini-3.1-flash-lite"), "retired model skipped");
+// a model that hangs: after 3.5 s Ultron also asks the next model and uses its answer
+const t0 = Date.now();
+script = [{ hang: true }, text("Backup model here.")];
+r = await run(chat, { message: "hi" });
+assert.equal(r.body.reply, "Backup model here."); assert.ok(Date.now() - t0 >= 3400 && Date.now() - t0 < 6000);
 console.log("ultron mobile tests ok");

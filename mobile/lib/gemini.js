@@ -42,8 +42,25 @@ export async function models(brain = "auto") {
   return [...new Set(order)].filter((m) => !(retired.get(m) > now)).slice(0, 4);
 }
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const slow = new Map(); // model -> time it counts as healthy again (busy / timed out recently)
 
+async function callModel(model, body, signal) {
+  const r = await fetch(`${BASE}/models/${model}:generateContent`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...key() }, body,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  });
+  const text = await r.text();
+  let data; try { data = JSON.parse(text); } catch { data = {}; }
+  if (!r.ok) throw Object.assign(new Error(`${r.status} ${data?.error?.message || r.statusText}`.slice(0, 200)), { status: r.status });
+  const content = data.candidates?.[0]?.content;
+  if (!content?.parts?.length) throw Object.assign(new Error("Empty answer"), { status: 503 });
+  return content;
+}
+
+/**
+ * Ask the best model; if it hasn't answered in 3.5 s, also ask the next one and use whichever
+ * answers first (Gemini's free servers are sometimes overloaded). Busy models are avoided for 5 min.
+ */
 export async function generate({ contents, system = "", tools = [], brain = "auto" }) {
   if (!geminiReady()) throw new Error("GEMINI_API_KEY is missing in Vercel settings.");
   const body = JSON.stringify({
@@ -52,32 +69,39 @@ export async function generate({ contents, system = "", tools = [], brain = "aut
     ...(tools.length ? { tools: [{ functionDeclarations: tools }] } : {}),
     generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
   });
-  let last, busy = false;
-  for (const model of await models(brain)) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const r = await fetchJson(`${BASE}/models/${model}:generateContent`, {
-          method: "POST", headers: { "Content-Type": "application/json", ...key() }, body,
-        }, 25000);
-        const content = r.candidates?.[0]?.content;
-        if (!content?.parts?.length) throw Object.assign(new Error("Empty answer"), { status: 503 });
-        return { content, model };
-      } catch (e) {
+  const now = Date.now();
+  const list = (await models(brain)).sort((a, b) => Number((slow.get(a) || 0) > now) - Number((slow.get(b) || 0) > now));
+  return new Promise((resolve, reject) => {
+    let next = 0, pending = 0, done = false, busy = false, last = null;
+    const ctrls = [];
+    const finish = (err, value) => {
+      if (done) return; done = true; ctrls.forEach((c) => c.abort());
+      if (err) reject(err); else resolve(value);
+    };
+    const giveUp = () => {
+      catalog.at = 0; // re-check the model list next time
+      finish(new Error(busy ? "Gemini's free servers are very busy right now. Give me a minute and ask again."
+        : `Gemini isn't answering (${String(last?.message || "error").slice(0, 120)}).`));
+    };
+    const launch = () => {
+      if (done) return;
+      if (next >= list.length) { if (pending === 0) giveUp(); return; }
+      const model = list[next++];
+      const ctrl = new AbortController(); ctrls.push(ctrl); pending++;
+      const hedge = setTimeout(launch, 3500);
+      callModel(model, body, ctrl.signal).then((content) => {
+        clearTimeout(hedge); pending--; slow.delete(model);
+        finish(null, { content, model });
+      }).catch((e) => {
+        clearTimeout(hedge); pending--;
+        if (done) return;
         last = e;
-        if (e.status === 404 || /no longer available|not found|deprecated/i.test(e.message)) {
-          retired.set(model, Date.now() + 7 * 86400000); // switched off by Google: skip it for a week
-          break;
-        }
-        if (e.status === 429 || e.status >= 500 || e.name === "AbortError") {
-          busy = true;
-          if (attempt === 0) { await wait(1200); continue; } // short pause, same model once more
-          break;
-        }
-        throw e; // a real request problem: don't hide it
-      }
-    }
-  }
-  catalog.at = 0; // re-check the model list next time
-  if (busy) throw new Error("Gemini's free limit is busy right now. Give me a minute and ask again.");
-  throw new Error(`Gemini isn't answering (${String(last?.message || "error").slice(0, 120)}).`);
+        if (e.status === 404 || /no longer available|not found|deprecated/i.test(e.message)) retired.set(model, Date.now() + 7 * 86400000);
+        else if (e.status === 429 || e.status >= 500 || e.name === "AbortError" || e.name === "TimeoutError") { busy = true; slow.set(model, Date.now() + 5 * 60000); }
+        else return finish(e); // a real request problem: don't hide it
+        launch();
+      });
+    };
+    launch();
+  });
 }
