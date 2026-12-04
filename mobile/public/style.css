@@ -243,3 +243,13 @@ button, .chips button, .tabs button, a.btn { touch-action: manipulation; }
 }
 @media (min-height: 780px) { .reactor { margin-top: 12px; } }
 .hero { overflow: hidden; padding-top: 6px; }
+
+/* ---------- performance: phones ---------- */
+.aurora { animation: none; filter: none; opacity: .9;
+  background: radial-gradient(40% 30% at 30% 35%, rgb(var(--a) / .07), transparent 70%), radial-gradient(35% 30% at 70% 60%, rgb(var(--a2) / .07), transparent 70%); }
+.grid { animation: none; will-change: auto; }
+body.native .pill, body.native .icon-btn, body.native .chips button, body.native .dock-btn, body.native .msg.model, body.native .hud { backdrop-filter: none; }
+body.native .msg.model, body.native .chips button, body.native .dock-btn, body.native .icon-btn, body.native .pill { background: rgb(12 20 34 / .88); }
+body.native .sheet { backdrop-filter: none; background: rgb(0 0 0 / .7); }
+body.native .confirm { backdrop-filter: none; }
+.mic.live { will-change: box-shadow; }

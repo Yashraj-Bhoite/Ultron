@@ -1,39 +1,83 @@
-// Google Gemini (free tier from AI Studio, no billing). Tries the next model if one is busy.
+// Google Gemini (free tier from AI Studio, no billing).
+// Ultron asks Google which models this key can use (Google retires models over time), picks the best
+// for the chosen "brain", retries briefly when one is busy, and skips models that were switched off.
 import { env, fetchJson } from "./util.js";
 
 export const geminiReady = () => Boolean(env("GEMINI_API_KEY"));
+const BASE = "https://generativelanguage.googleapis.com/v1beta";
+const key = () => ({ "x-goog-api-key": env("GEMINI_API_KEY") });
 
-// "brain" from the app's settings: auto (env order), fast, smart.
-const BRAINS = { fast: ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"], smart: ["gemini-2.5-flash", "gemini-3.1-flash-lite"] };
+let catalog = { at: 0, names: [] };
+const retired = new Map(); // model -> time it may be tried again
 
-function models(brain = "auto") {
-  const list = [...(BRAINS[brain] || []), env("GEMINI_MODEL", "gemini-3.1-flash-lite"), ...env("GEMINI_FALLBACKS", "gemini-2.5-flash,gemini-2.5-flash-lite").split(",")];
-  return [...new Set(list.map((m) => m.trim()).filter(Boolean))];
+async function available() {
+  if (catalog.names.length && Date.now() - catalog.at < 6 * 3600000) return catalog.names;
+  try {
+    const r = await fetchJson(`${BASE}/models?pageSize=200`, { headers: key() }, 8000);
+    const names = (r.models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+      .map((m) => m.name.replace(/^models\//, ""))
+      .filter((n) => /^gemini-/.test(n) && /flash|pro/.test(n) &&
+        !/tts|image|audio|embed|live|vision|exp|learnlm|robotics|computer|native|thinking|nano|banana/.test(n));
+    if (names.length) catalog = { at: Date.now(), names };
+  } catch { /* keep the last list */ }
+  return catalog.names;
 }
+
+const version = (n) => (/latest/.test(n) ? 0.5 : parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0));
+const newestFirst = (list) => [...list].sort((a, b) => version(b) - version(a) || Number(/preview/.test(a)) - Number(/preview/.test(b)));
+
+export async function models(brain = "auto") {
+  const names = await available();
+  const lite = newestFirst(names.filter((n) => /flash-lite/.test(n)));
+  const flash = newestFirst(names.filter((n) => /flash/.test(n) && !/lite/.test(n)));
+  const pro = newestFirst(names.filter((n) => /pro/.test(n)));
+  let order = brain === "smart"
+    ? [...flash.slice(0, 2), ...lite.slice(0, 2), ...pro.slice(0, 1)]
+    : [...lite.slice(0, 2), ...flash.slice(0, 2)];
+  const pinned = env("GEMINI_MODEL");
+  if (pinned) order.unshift(pinned);
+  if (!names.length) order = [...order, "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"];
+  const now = Date.now();
+  return [...new Set(order)].filter((m) => !(retired.get(m) > now)).slice(0, 4);
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function generate({ contents, system = "", tools = [], brain = "auto" }) {
   if (!geminiReady()) throw new Error("GEMINI_API_KEY is missing in Vercel settings.");
-  const body = {
+  const body = JSON.stringify({
     contents,
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     ...(tools.length ? { tools: [{ functionDeclarations: tools }] } : {}),
     generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
-  };
-  let last;
-  for (const model of models(brain)) {
-    try {
-      const r = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": env("GEMINI_API_KEY") },
-        body: JSON.stringify(body),
-      }, 25000);
-      const content = r.candidates?.[0]?.content;
-      if (!content?.parts?.length) throw Object.assign(new Error("Empty answer"), { status: 503 });
-      return { content, model };
-    } catch (e) {
-      last = e;
-      if (![404, 429, 500, 503].includes(e.status) && e.name !== "AbortError") throw e;
+  });
+  let last, busy = false;
+  for (const model of await models(brain)) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await fetchJson(`${BASE}/models/${model}:generateContent`, {
+          method: "POST", headers: { "Content-Type": "application/json", ...key() }, body,
+        }, 25000);
+        const content = r.candidates?.[0]?.content;
+        if (!content?.parts?.length) throw Object.assign(new Error("Empty answer"), { status: 503 });
+        return { content, model };
+      } catch (e) {
+        last = e;
+        if (e.status === 404 || /no longer available|not found|deprecated/i.test(e.message)) {
+          retired.set(model, Date.now() + 7 * 86400000); // switched off by Google: skip it for a week
+          break;
+        }
+        if (e.status === 429 || e.status >= 500 || e.name === "AbortError") {
+          busy = true;
+          if (attempt === 0) { await wait(1200); continue; } // short pause, same model once more
+          break;
+        }
+        throw e; // a real request problem: don't hide it
+      }
     }
   }
-  throw new Error(last?.status === 429 ? "Gemini's free limit is used up for now. Try again in a minute." : `Gemini is not answering (${last?.message || "error"}).`);
+  catalog.at = 0; // re-check the model list next time
+  if (busy) throw new Error("Gemini's free limit is busy right now. Give me a minute and ask again.");
+  throw new Error(`Gemini isn't answering (${String(last?.message || "error").slice(0, 120)}).`);
 }

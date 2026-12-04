@@ -81,7 +81,7 @@ function applyTheme() {
 // ---------------- reactor (canvas) ----------------
 const R = { state: "idle", level: 0.15, pulse: 0, t: 0 };
 const cv = $("reactor"), cx = cv.getContext("2d");
-const NPTS = 340;
+const NPTS = NATIVE || /Android|iPhone/i.test(navigator.userAgent) ? 200 : 300;
 const PTS = Array.from({ length: NPTS }, (_, i) => {
   const y = 1 - (i / (NPTS - 1)) * 2, r = Math.sqrt(1 - y * y), th = Math.PI * (3 - Math.sqrt(5)) * i;
   return [Math.cos(th) * r, y, Math.sin(th) * r, Math.random() * 6.28];
@@ -92,15 +92,21 @@ function setState(s, label, caption) {
   if (caption !== undefined) { $("caption").textContent = caption; $("caption").classList.toggle("dim", s === "idle"); }
   $("micBtn").classList.toggle("live", s === "listening");
 }
+let lastFrame = 0;
 function draw(now) {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
+  requestAnimationFrame(draw);
+  if (document.hidden) return;
+  const idle = R.state === "idle" || prefs.calm;
+  if (now - lastFrame < (idle ? 33 : 16)) return; // 30 fps at rest, 60 fps when active
+  lastFrame = now;
+  const dpr = Math.min(devicePixelRatio || 1, 1.5);
   const w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   cx.setTransform(dpr, 0, 0, dpr, 0, 0);
   cx.clearRect(0, 0, w, h);
   const calm = prefs.calm;
   const dt = calm ? 0.4 : 1;
-  R.t += 0.016 * dt;
+  R.t += 0.033 * dt * (idle ? 1 : 0.5);
   const target = { idle: 0.16 + 0.04 * Math.sin(R.t * 1.4), listening: 0.62 + Math.random() * 0.25, thinking: 0.48,
     speaking: 0.4 + R.pulse * 0.5, awake: 0.3 + 0.06 * Math.sin(R.t * 3) }[R.state] ?? 0.2;
   R.level += (target - R.level) * 0.08;
@@ -123,12 +129,15 @@ function draw(now) {
     cx.lineWidth = idx === 0 ? 2 : 1.2;
     for (let s = 0; s < segs; s++) {
       const a0 = rot + (s * Math.PI * 2) / segs, a1 = a0 + (Math.PI * 2) / segs * 0.62;
+      // glow without shadowBlur (cheap): a wide faint stroke under a thin bright one
+      cx.lineWidth = (idx === 0 ? 2 : 1.2) + 5;
+      cx.strokeStyle = idx === 1 ? c2(0.07 + L * 0.05) : c(0.08 + L * 0.08);
+      cx.beginPath(); cx.arc(X, Y, rad, a0, a1); cx.stroke();
+      cx.lineWidth = idx === 0 ? 2 : 1.2;
       cx.strokeStyle = idx === 1 ? c2(0.35 * alpha + L * 0.2) : c(0.35 * alpha + L * 0.3);
-      cx.shadowColor = c(0.8); cx.shadowBlur = 10;
       cx.beginPath(); cx.arc(X, Y, rad, a0, a1); cx.stroke();
     }
   });
-  cx.shadowBlur = 0;
   // tick ring
   const ticks = 72, tr = base * 2.0;
   for (let i = 0; i < ticks; i++) {
@@ -159,7 +168,6 @@ function draw(now) {
   const core = cx.createRadialGradient(X, Y, 0, X, Y, base * (0.55 + L * 0.2));
   core.addColorStop(0, `rgba(255,255,255,${0.75 + L * 0.2})`); core.addColorStop(0.25, c(0.65)); core.addColorStop(1, c(0));
   cx.fillStyle = core; cx.beginPath(); cx.arc(X, Y, base * (0.6 + L * 0.25), 0, Math.PI * 2); cx.fill();
-  requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);
 

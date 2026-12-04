@@ -12,7 +12,17 @@ let script = []; const calls = [];
 globalThis.fetch = async (url, opts = {}) => {
   calls.push({ url: String(url), opts });
   const j = (o, status = 200) => new Response(JSON.stringify(o), { status });
-  if (url.includes("generativelanguage")) return j(script.shift());
+  if (url.includes("generativelanguage") && url.includes("/models?")) return j({ models: [
+    { name: "models/gemini-3.1-flash-lite", supportedGenerationMethods: ["generateContent"] },
+    { name: "models/gemini-2.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+    { name: "models/gemini-3.1-flash", supportedGenerationMethods: ["generateContent"] },
+    { name: "models/gemini-3.1-flash-tts", supportedGenerationMethods: ["generateContent"] },
+    { name: "models/text-embedding-005", supportedGenerationMethods: ["embedContent"] } ] });
+  if (url.includes("generativelanguage")) {
+    const item = script.shift();
+    if (item?.status) return j({ error: { message: item.msg } }, item.status);
+    return j(item);
+  }
   if (url.includes("oauth2.googleapis.com/token")) return j({ access_token: "at", expires_in: 3600 });
   if (url.includes("/messages?")) return j({ messages: [{ id: "m1" }, { id: "m2" }] });
   if (url.includes("/messages/m") && url.includes("format=metadata")) return j({ snippet: "Sale!", labelIds: ["UNREAD"], payload: { headers: [{ name: "From", value: "Shop <s@x.com>" }, { name: "Subject", value: "50% off" }] } });
@@ -93,4 +103,12 @@ r = await run(chat, { message: "text rahul on my way", phone: app });
 assert.ok(r.body.confirm && r.body.actions.length === 0, "sms waits for approval");
 r = await run(confirm, { id: r.body.confirm.id, ok: true });
 assert.deepEqual(r.body.actions, [{ native: { type: "sms", name: "Rahul", text: "On my way" } }]);
+// Gemini: a retired model (404) is skipped, the next one answers
+const { models } = await import("../lib/gemini.js");
+assert.deepEqual(await models("fast"), ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.1-flash"]);
+assert.equal((await models("smart"))[0], "gemini-3.1-flash");
+script = [{ status: 404, msg: "This model is no longer available to new users" }, text("Still here, sir.")];
+r = await run(chat, { message: "hello" });
+assert.equal(r.body.reply, "Still here, sir."); assert.equal(r.body.model, "gemini-2.5-flash-lite");
+assert.ok(!(await models("fast")).includes("gemini-3.1-flash-lite"), "retired model skipped");
 console.log("ultron mobile tests ok");
