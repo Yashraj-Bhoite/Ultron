@@ -1,0 +1,65 @@
+// Offline test: fakes Gemini, Google and Supabase-less memory, then drives the API handlers.
+process.env.APP_PASSWORD = "test-password-123";
+process.env.GEMINI_API_KEY = "fake";
+process.env.GOOGLE_CLIENT_ID = "id"; process.env.GOOGLE_CLIENT_SECRET = "sec";
+import assert from "node:assert";
+const { kvSet } = await import("../lib/store.js");
+const { eventTimes } = await import("../lib/google.js");
+const chat = (await import("../api/chat.js")).default;
+const confirm = (await import("../api/confirm.js")).default;
+
+let script = []; const calls = [];
+globalThis.fetch = async (url, opts = {}) => {
+  calls.push({ url: String(url), opts });
+  const j = (o, status = 200) => new Response(JSON.stringify(o), { status });
+  if (url.includes("generativelanguage")) return j(script.shift());
+  if (url.includes("oauth2.googleapis.com/token")) return j({ access_token: "at", expires_in: 3600 });
+  if (url.includes("/messages?")) return j({ messages: [{ id: "m1" }, { id: "m2" }] });
+  if (url.includes("/messages/m") && url.includes("format=metadata")) return j({ snippet: "Sale!", labelIds: ["UNREAD"], payload: { headers: [{ name: "From", value: "Shop <s@x.com>" }, { name: "Subject", value: "50% off" }] } });
+  if (url.includes("/trash")) return j({});
+  throw new Error("unexpected " + url);
+};
+const call = (fc) => ({ candidates: [{ content: { role: "model", parts: [{ functionCall: fc }] } }] });
+const text = (t) => ({ candidates: [{ content: { role: "model", parts: [{ text: t }] } }] });
+function run(handler, body, key = "test-password-123") {
+  return new Promise((done) => {
+    const res = { headers: {}, setHeader(k, v) { this.headers[k] = v; }, end(s) { done({ status: this.statusCode, body: JSON.parse(s) }); } };
+    handler({ method: "POST", headers: { "x-ultron-key": key }, body }, res);
+  });
+}
+
+// wrong password
+assert.equal((await run(chat, { message: "hi" }, "nope")).status, 401);
+
+// trash flow: search -> prepare trash -> needs confirm -> nothing trashed yet
+await kvSet("google_refresh", "rt");
+script = [call({ name: "gmail_search", args: { query: "from:shop" } }), call({ name: "gmail_trash", args: { ids: ["m1", "m2"], why: "promotions" } }), text("I've prepared moving 2 promo emails to Trash, sir.")];
+let r = await run(chat, { message: "delete the shop promo emails" });
+assert.equal(r.status, 200); assert.ok(r.body.confirm?.id, "needs confirm");
+assert.ok(!calls.some((c) => c.url.includes("/trash")), "must not trash before confirm");
+const reqBody = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.ok(reqBody.contents.at(-1).parts[0].functionResponse.response.result.needs_confirmation.includes("Trash"));
+r = await run(confirm, { id: r.body.confirm.id, ok: true });
+assert.match(r.body.reply, /Moved 2/); assert.equal(calls.filter((c) => c.url.includes("/trash")).length, 2);
+r = await run(confirm, { id: "reused", ok: true }); assert.match(r.body.reply, /expired/);
+
+// memory is only written when the user asked
+script = [call({ name: "remember", args: { text: "Always reply in Hinglish", kind: "rule" } }), text("ok")];
+await run(chat, { message: "what's the time" });
+script = [call({ name: "recall", args: {} }), text("none")];
+await run(chat, { message: "what do you know" });
+let last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.equal(last.contents.at(-1).parts[0].functionResponse.response.result.items.length, 0);
+script = [call({ name: "save_contact", args: { name: "Rahul", phone: "+91 98765 43210" } }), call({ name: "remember", args: { text: "Always reply in Hinglish", kind: "rule" } }), text("Saved.")];
+await run(chat, { message: "save Rahul's number +91 98765 43210 and remember from now on always reply in Hinglish" });
+script = [call({ name: "whatsapp_message", args: { to: "rahul", text: "Running late" } }), text("WhatsApp is ready.")];
+r = await run(chat, { message: "whatsapp rahul running late" });
+assert.equal(r.body.actions[0].open, "https://wa.me/919876543210?text=Running%20late");
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.match(last.systemInstruction.parts[0].text, /Always reply in Hinglish/);
+assert.match(last.systemInstruction.parts[0].text, /Saved contacts: Rahul/);
+
+// calendar time handling (local time, no offset)
+assert.deepEqual(eventTimes("2026-12-05T15:00"), { start: { dateTime: "2026-12-05T15:00:00", timeZone: "Asia/Kolkata" }, end: { dateTime: "2026-12-05T15:30:00", timeZone: "Asia/Kolkata" } });
+assert.equal(eventTimes("2026-12-05T15:00:00Z").end.dateTime, "2026-12-05T15:30:00.000Z");
+console.log("ultron mobile tests ok");

@@ -1,0 +1,7 @@
+{
+  "name": "ultron-mobile",
+  "private": true,
+  "type": "module",
+  "description": "Ultron on your phone: installable web app + free serverless API (Vercel).",
+  "engines": { "node": ">=20" }
+}

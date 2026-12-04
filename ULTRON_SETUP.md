@@ -8,6 +8,9 @@ echo filtering, and a self-restarting server.
 **No keys or personal data are in this repository.** They live in `%USERPROFILE%\.openjarvis\`
 on each PC (see step 4).
 
+**On your phone:** see [MOBILE_SETUP.md](MOBILE_SETUP.md) for the free installable Ultron app
+(Gmail, Calendar, YouTube, Instagram/Facebook, Telegram, WhatsApp, shared memory).
+
 ## 1. Install the tools (once)
 ```powershell
 winget install Python.Python.3.12
@@ -53,6 +56,9 @@ GOOGLE_CALENDAR_ICS=https://calendar.google.com/calendar/ical/...
 JARVIS_WATCHLIST=RELIANCE.NS,TCS.NS
 JARVIS_CALL_ME=Sir
 TELEGRAM_BOT_TOKEN=...
+# shared memory with the phone app (MOBILE_SETUP.md step 7)
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_SERVICE_KEY=...
 ```
 OmniRoute storage key (so saved provider keys survive restarts):
 ```powershell

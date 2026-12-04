@@ -12,9 +12,12 @@ web pages can't teach it anything. Every rule can be listed and deleted by voice
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +80,71 @@ def _asked(said: str, pattern: str) -> bool:
     return re.search(pattern, said or "", re.I) is not None
 
 
+# -- shared cloud memory (Supabase, same table the phone app uses) ----------------------
+# Optional: set SUPABASE_URL and SUPABASE_SERVICE_KEY in cloud-keys.env. Rules taught here are
+# copied to the cloud, and rules/notes taught on the phone are used here. Never blocks Ultron:
+# every call has a short timeout and failures are ignored.
+
+_CLOUD_CACHE: dict[str, Any] = {"ts": 0.0, "rows": []}
+
+
+def _cloud_cfg() -> tuple[str, str]:
+    return os.environ.get("SUPABASE_URL", "").strip().rstrip("/"), os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
+
+
+def _cloud(path: str, method: str = "GET", body: Any = None) -> Any:
+    url, key = _cloud_cfg()
+    if not url or not key:
+        return None
+    headers = {"apikey": key, "Content-Type": "application/json", "Prefer": "return=minimal"}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(f"{url}/rest/v1/{path}", method=method, headers=headers,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, timeout=4) as r:
+        raw = r.read()
+    return json.loads(raw) if raw else None
+
+
+def _cloud_rows() -> list[dict[str, Any]]:
+    if not all(_cloud_cfg()):
+        return []
+    if time.time() - _CLOUD_CACHE["ts"] < 60:
+        return _CLOUD_CACHE["rows"]
+    try:
+        rows = _cloud("ultron_memory?select=id,kind,text,source&kind=in.(rule,note)&order=id.asc&limit=200") or []
+    except Exception:
+        rows = _CLOUD_CACHE["rows"]
+    _CLOUD_CACHE.update(ts=time.time(), rows=rows)
+    return rows
+
+
+def _cloud_later(fn, *args) -> None:
+    if all(_cloud_cfg()):
+        def go():
+            try:
+                fn(*args)
+            except Exception:
+                pass
+            _CLOUD_CACHE["ts"] = 0.0
+        threading.Thread(target=go, daemon=True).start()
+
+
+def _cloud_add_rule(text: str) -> None:
+    _cloud("ultron_memory", "POST", {"kind": "rule", "text": text, "source": "laptop"})
+
+
+def _cloud_forget(text: str) -> None:
+    _cloud("ultron_memory?text=eq." + urllib.parse.quote(text, safe=""), "DELETE")
+
+
+def _phone_items() -> tuple[list[str], list[str]]:
+    """Rules and notes from the shared cloud memory that this PC doesn't already have."""
+    local = {r["text"].lower() for r in _load()["rules"]}
+    rows = [r for r in _cloud_rows() if r.get("text", "").lower() not in local]
+    return [r["text"] for r in rows if r.get("kind") == "rule"], [r["text"] for r in rows if r.get("kind") == "note"][-30:]
+
+
 # -- used by the brain ---------------------------------------------------------------
 
 def rules_prompt() -> str:
@@ -89,6 +157,11 @@ def rules_prompt() -> str:
     if data["shortcuts"]:
         parts.append(" The user's voice shortcuts: " + "; ".join(
             f"'{s['phrase']}' = {', '.join(s['steps'])}" for s in data["shortcuts"]) + ".")
+    rules, notes = _phone_items()
+    if rules:
+        parts.append(" More standing rules the user taught you on his phone: " + " ".join(f"- {r}" for r in rules))
+    if notes:
+        parts.append(" Things he asked you to remember: " + " ".join(f"- {n}" for n in notes))
     return "".join(parts)
 
 
@@ -103,7 +176,7 @@ def match_shortcut(said: str) -> list[str] | None:
 def spoken_rules() -> str:
     data = _load()
     items = [r["text"] for r in data["rules"]] + [
-        f"when you say {s['phrase']}: {', '.join(s['steps'])}" for s in data["shortcuts"]]
+        f"when you say {s['phrase']}: {', '.join(s['steps'])}" for s in data["shortcuts"]] + _phone_items()[0]
     if not items:
         return "You haven't taught me anything yet. Say 'from now on ...' or 'when I say ...' to teach me."
     return "Here's what I've learned: " + " ".join(f"{i}. {t}." for i, t in enumerate(items, 1))
@@ -118,6 +191,7 @@ def save_lesson(text: str) -> str:
         data["rules"].append({"text": text, "ts": time.time(), "from": "correction"})
         data["rules"] = data["rules"][-MAX_RULES:]
         _save(data)
+    _cloud_later(_cloud_add_rule, text)
     return "Got it. I'll remember that from now on."
 
 
@@ -149,6 +223,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             data["rules"] = data["rules"][-MAX_RULES:]
             _save(data)
             n = len(data["rules"])
+        _cloud_later(_cloud_add_rule, rule)
         return f"Learned rule {n}: {rule}"
 
     if name == "list_rules":
@@ -184,6 +259,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             kind, i = pick
             gone = data["rules"].pop(i)["text"] if kind == "rule" else data["shortcuts"].pop(i)["phrase"]
             _save(data)
+        if kind == "rule":
+            _cloud_later(_cloud_forget, gone)
         return f"Forgotten: {gone}"
 
     if name == "add_shortcut":

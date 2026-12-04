@@ -1,0 +1,186 @@
+// Google sign-in (one-time) + Gmail, Calendar and YouTube calls. All free API quotas.
+import { env, fetchJson, clip } from "./util.js";
+import { kvGet, kvSet } from "./store.js";
+
+export const SCOPES = [
+  "openid",
+  "email",
+  "https://www.googleapis.com/auth/gmail.modify", // read, label, archive, trash, send (no permanent delete)
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/youtube.readonly",
+];
+
+export const googleReady = () => Boolean(env("GOOGLE_CLIENT_ID") && env("GOOGLE_CLIENT_SECRET"));
+
+export function authUrl(redirect, state) {
+  const p = new URLSearchParams({
+    client_id: env("GOOGLE_CLIENT_ID"),
+    redirect_uri: redirect,
+    response_type: "code",
+    scope: SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "consent",
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${p}`;
+}
+
+export async function exchangeCode(code, redirect) {
+  const tok = await fetchJson("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code, redirect_uri: redirect, grant_type: "authorization_code",
+      client_id: env("GOOGLE_CLIENT_ID"), client_secret: env("GOOGLE_CLIENT_SECRET"),
+    }),
+  });
+  if (!tok.refresh_token) throw new Error("Google didn't return a refresh token. Remove Ultron's access at myaccount.google.com/permissions and connect again.");
+  await kvSet("google_refresh", tok.refresh_token);
+  cache = { token: tok.access_token, exp: Date.now() + (tok.expires_in - 60) * 1000 };
+}
+
+let cache = { token: "", exp: 0 };
+
+export async function connected() {
+  return Boolean(await kvGet("google_refresh"));
+}
+
+async function token() {
+  if (cache.token && cache.exp > Date.now()) return cache.token;
+  const refresh = await kvGet("google_refresh");
+  if (!refresh) throw new Error("Google isn't connected yet. Open Settings in the app and tap Connect Google.");
+  const tok = await fetchJson("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      refresh_token: refresh, grant_type: "refresh_token",
+      client_id: env("GOOGLE_CLIENT_ID"), client_secret: env("GOOGLE_CLIENT_SECRET"),
+    }),
+  });
+  cache = { token: tok.access_token, exp: Date.now() + (tok.expires_in - 60) * 1000 };
+  return cache.token;
+}
+
+async function g(url, opts = {}) {
+  const t = await token();
+  return fetchJson(url, { ...opts, headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json", ...(opts.headers || {}) } });
+}
+
+// ---------- Gmail ----------
+const GM = "https://gmail.googleapis.com/gmail/v1/users/me";
+const hdr = (m, name) => (m.payload?.headers || []).find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
+const b64 = (s) => Buffer.from(String(s || "").replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+
+export async function gmailSearch(query = "in:inbox", max = 8) {
+  const list = await g(`${GM}/messages?${new URLSearchParams({ q: query, maxResults: String(Math.min(max, 20)) })}`);
+  const ids = (list.messages || []).map((m) => m.id);
+  const out = await Promise.all(ids.map(async (id) => {
+    const m = await g(`${GM}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`);
+    return { id, from: hdr(m, "From"), subject: hdr(m, "Subject"), date: hdr(m, "Date"),
+      unread: (m.labelIds || []).includes("UNREAD"), snippet: clip(m.snippet, 160) };
+  }));
+  return { query, count: out.length, emails: out };
+}
+
+function bodyText(part) {
+  if (!part) return "";
+  if (part.mimeType === "text/plain" && part.body?.data) return b64(part.body.data);
+  for (const p of part.parts || []) {
+    const t = bodyText(p);
+    if (t) return t;
+  }
+  if (part.mimeType === "text/html" && part.body?.data) return b64(part.body.data).replace(/<[^>]+>/g, " ");
+  return "";
+}
+
+export async function gmailRead(id) {
+  const m = await g(`${GM}/messages/${encodeURIComponent(id)}?format=full`);
+  return { id, from: hdr(m, "From"), to: hdr(m, "To"), subject: hdr(m, "Subject"), date: hdr(m, "Date"),
+    body: clip(bodyText(m.payload) || m.snippet, 4000) };
+}
+
+async function labelId(name) {
+  const { labels = [] } = await g(`${GM}/labels`);
+  const found = labels.find((l) => l.name.toLowerCase() === name.toLowerCase());
+  if (found) return found.id;
+  const made = await g(`${GM}/labels`, { method: "POST", body: JSON.stringify({ name, labelListVisibility: "labelShow", messageListVisibility: "show" }) });
+  return made.id;
+}
+
+export async function gmailOrganize({ ids = [], label = "", archive = false, mark_read = false }) {
+  ids = ids.slice(0, 100);
+  if (!ids.length) return "No emails given.";
+  const add = label ? [await labelId(label)] : [];
+  const remove = [...(archive ? ["INBOX"] : []), ...(mark_read ? ["UNREAD"] : [])];
+  await g(`${GM}/messages/batchModify`, { method: "POST", body: JSON.stringify({ ids, addLabelIds: add, removeLabelIds: remove }) });
+  return `Done for ${ids.length} email(s)${label ? `, labelled ${label}` : ""}${archive ? ", archived" : ""}${mark_read ? ", marked read" : ""}.`;
+}
+
+export async function gmailTrash(ids) {
+  for (const id of ids.slice(0, 100)) await g(`${GM}/messages/${encodeURIComponent(id)}/trash`, { method: "POST" });
+  return `Moved ${Math.min(ids.length, 100)} email(s) to Trash (recoverable for 30 days).`;
+}
+
+export async function gmailSend({ to, subject, body }) {
+  const enc = (s) => `=?UTF-8?B?${Buffer.from(s).toString("base64")}?=`;
+  const raw = [`To: ${to}`, `Subject: ${enc(subject || "")}`, "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=UTF-8", "", body || ""].join("\r\n");
+  await g(`${GM}/messages/send`, { method: "POST", body: JSON.stringify({ raw: Buffer.from(raw).toString("base64url") }) });
+  return `Email sent to ${to}.`;
+}
+
+// ---------- Calendar ----------
+const CAL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+const TZ = () => env("TIMEZONE", "Asia/Kolkata");
+
+export async function calendarList(days = 1) {
+  const now = new Date();
+  const end = new Date(now.getTime() + Math.min(Math.max(days, 1), 31) * 86400000);
+  const r = await g(`${CAL}?${new URLSearchParams({ timeMin: now.toISOString(), timeMax: end.toISOString(), singleEvents: "true", orderBy: "startTime", maxResults: "25", timeZone: TZ() })}`);
+  return { events: (r.items || []).map((e) => ({ title: e.summary || "(no title)", start: e.start?.dateTime || e.start?.date,
+    end: e.end?.dateTime || e.end?.date, where: e.location || "", meet: e.hangoutLink || "" })) };
+}
+
+// Times without an offset ("2026-12-05T15:00") are the owner's local time zone.
+export function eventTimes(start, end) {
+  const hasZone = (s) => /([zZ]|[+-]\d\d:?\d\d)$/.test(String(s || ""));
+  const s = String(start || "").trim();
+  if (Number.isNaN(new Date(s).getTime())) throw new Error("I need a clear start time.");
+  const one = (v) => (hasZone(v) ? { dateTime: new Date(v).toISOString() } : { dateTime: v.slice(0, 19).padEnd(19, ":00").slice(0, 19), timeZone: TZ() });
+  let e = String(end || "").trim();
+  if (!e || Number.isNaN(new Date(e).getTime())) {
+    if (hasZone(s)) e = new Date(new Date(s).getTime() + 30 * 60000).toISOString();
+    else e = new Date(new Date(`${s.slice(0, 19)}Z`).getTime() + 30 * 60000).toISOString().slice(0, 19);
+  }
+  return { start: one(s), end: one(e) };
+}
+
+export async function calendarAdd({ title, start, end, description = "" }) {
+  const ev = await g(CAL, { method: "POST", body: JSON.stringify({ summary: title, description, ...eventTimes(start, end) }) });
+  return { added: ev.summary, start: ev.start?.dateTime, link: ev.htmlLink };
+}
+
+// ---------- YouTube ----------
+const YT = "https://www.googleapis.com/youtube/v3";
+const vid = (id, s) => ({ title: s?.title, channel: s?.channelTitle || s?.videoOwnerChannelTitle, url: `https://www.youtube.com/watch?v=${id}` });
+
+export async function youtubeSearch(query, max = 5) {
+  const r = await g(`${YT}/search?${new URLSearchParams({ part: "snippet", type: "video", q: query, maxResults: String(Math.min(max, 10)) })}`);
+  return { videos: (r.items || []).map((i) => vid(i.id.videoId, i.snippet)) };
+}
+
+export async function youtubeLiked(max = 10) {
+  const r = await g(`${YT}/videos?${new URLSearchParams({ part: "snippet", myRating: "like", maxResults: String(Math.min(max, 25)) })}`);
+  return { liked: (r.items || []).map((i) => vid(i.id, i.snippet)) };
+}
+
+export async function youtubePlaylists() {
+  const r = await g(`${YT}/playlists?${new URLSearchParams({ part: "snippet,contentDetails", mine: "true", maxResults: "25" })}`);
+  return { playlists: (r.items || []).map((p) => ({ title: p.snippet.title, videos: p.contentDetails?.itemCount,
+    url: `https://www.youtube.com/playlist?list=${p.id}` })) };
+}
+
+export async function youtubeSubscriptions() {
+  const r = await g(`${YT}/subscriptions?${new URLSearchParams({ part: "snippet", mine: "true", maxResults: "30", order: "relevance" })}`);
+  return { channels: (r.items || []).map((s) => s.snippet.title) };
+}
