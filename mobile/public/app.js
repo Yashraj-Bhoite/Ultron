@@ -364,7 +364,13 @@ async function ask(text) {
   setState("thinking", "PROCESSING", text); typing(true); buzz(8);
   const history = store.history.slice(-(Number(prefs.context) || 12));
   try {
-    const out = await api("/api/chat", { message: text, history, prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title } });
+    // Phone notifications go to Ultron only when the request is about messages or updates.
+    let phone = null;
+    if (NATIVE && /\b(notif|whats ?app|message|msg|chat|dm|insta|instagram|youtube|update|new|brief|missed|reply|replied|anyone|anything)/i.test(text)) {
+      let list = null; try { list = JSON.parse(NATIVE.notifications(1440)); } catch { list = null; }
+      phone = { app: true, notifications: list };
+    }
+    const out = await api("/api/chat", { message: text, history, phone, prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title } });
     typing(false);
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
     if (out.model) { diag.model = out.model; diag.ms = `${(out.ms / 1000).toFixed(1)} s`; diag.tools = (out.tools || []).join(", ") || "none"; }
@@ -679,6 +685,7 @@ function renderNative() {
     row(s.notifications, "Notifications", "", "permissions") +
     row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
+    row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube", "notify") +
     row(/listening|paused/.test(s.wake), "Wake word", s.wake, "permissions");
   $$("[data-setup]", card).forEach((b) => (b.onclick = () => NATIVE.setup(b.dataset.setup)));
 }

@@ -184,3 +184,53 @@ export async function youtubeSubscriptions() {
   const r = await g(`${YT}/subscriptions?${new URLSearchParams({ part: "snippet", mine: "true", maxResults: "30", order: "relevance" })}`);
   return { channels: (r.items || []).map((s) => s.snippet.title) };
 }
+
+// ---------- YouTube: your own channel ----------
+async function myChannel() {
+  const r = await g(`${YT}/channels?${new URLSearchParams({ part: "snippet,statistics,contentDetails", mine: "true" })}`);
+  const c = r.items?.[0];
+  if (!c) throw new Error("This Google account has no YouTube channel.");
+  return c;
+}
+
+export async function youtubeMyChannel() {
+  const c = await myChannel();
+  const up = await g(`${YT}/playlistItems?${new URLSearchParams({ part: "contentDetails", playlistId: c.contentDetails.relatedPlaylists.uploads, maxResults: "5" })}`);
+  const ids = (up.items || []).map((i) => i.contentDetails.videoId).join(",");
+  const vids = ids ? await g(`${YT}/videos?${new URLSearchParams({ part: "snippet,statistics", id: ids })}`) : { items: [] };
+  const s = c.statistics || {};
+  return {
+    channel: c.snippet.title,
+    subscribers: s.hiddenSubscriberCount ? "hidden" : Number(s.subscriberCount || 0),
+    total_views: Number(s.viewCount || 0), videos: Number(s.videoCount || 0),
+    latest_uploads: (vids.items || []).map((v) => ({ title: v.snippet.title, published: v.snippet.publishedAt,
+      views: Number(v.statistics.viewCount || 0), likes: Number(v.statistics.likeCount || 0),
+      comments: Number(v.statistics.commentCount || 0), url: `https://www.youtube.com/watch?v=${v.id}` })),
+  };
+}
+
+export async function youtubeChannelComments(max = 10) {
+  const c = await myChannel();
+  const r = await g(`${YT}/commentThreads?${new URLSearchParams({ part: "snippet", allThreadsRelatedToChannelId: c.id, maxResults: String(Math.min(max, 25)), order: "time", textFormat: "plainText" })}`);
+  return { untrusted_comments: (r.items || []).map((t) => {
+    const s = t.snippet.topLevelComment.snippet;
+    return { from: s.authorDisplayName, text: clip(s.textDisplay, 200), when: s.publishedAt, likes: s.likeCount,
+      replies: t.snippet.totalReplyCount, video: s.videoId ? `https://www.youtube.com/watch?v=${s.videoId}` : "" };
+  }) };
+}
+
+export async function youtubeNewUploads(hours = 48) {
+  const subs = await g(`${YT}/subscriptions?${new URLSearchParams({ part: "snippet", mine: "true", maxResults: "30", order: "relevance" })}`);
+  const chIds = (subs.items || []).map((s) => s.snippet.resourceId.channelId);
+  if (!chIds.length) return { new_videos: [], note: "No subscriptions." };
+  const chans = await g(`${YT}/channels?${new URLSearchParams({ part: "contentDetails,snippet", id: chIds.join(",") })}`);
+  const since = Date.now() - Math.min(Math.max(hours, 1), 168) * 3600000;
+  const lists = await Promise.all((chans.items || []).map((ch) =>
+    g(`${YT}/playlistItems?${new URLSearchParams({ part: "snippet", playlistId: ch.contentDetails.relatedPlaylists.uploads, maxResults: "3" })}`)
+      .then((r) => (r.items || []).map((i) => ({ channel: ch.snippet.title, title: i.snippet.title, published: i.snippet.publishedAt,
+        url: `https://www.youtube.com/watch?v=${i.snippet.resourceId.videoId}` })))
+      .catch(() => [])));
+  const fresh = lists.flat().filter((v) => new Date(v.published).getTime() > since)
+    .sort((a, b) => b.published.localeCompare(a.published)).slice(0, 20);
+  return { hours, new_videos: fresh };
+}

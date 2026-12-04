@@ -116,6 +116,9 @@ class MainActivity : Activity() {
             "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             "permissions" -> { askBasics(); return }
+            "notify" -> if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, android.content.ComponentName(this, NotifyService::class.java).flattenToString())
+                else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
         }
         try { startActivity(intent) } catch (_: Exception) {
@@ -190,6 +193,8 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun open(url: String) { main.post { openExternal(url) } }
         @JavascriptInterface fun setup(what: String) { main.post { openSetup(what) } }
+        /** Recent phone notifications (WhatsApp, Instagram, YouTube…) — only read when you ask Ultron about them. */
+        @JavascriptInterface fun notifications(minutes: Int): String = if (NotifyService.enabled(this@MainActivity)) NotifyService.recent(minutes) else "null"
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
             return JSONObject()
@@ -201,6 +206,7 @@ class MainActivity : Activity() {
                 .put("wakeWanted", wakeWanted())
                 .put("wake", WakeService.state)
                 .put("model", WakeService.modelReady(this@MainActivity))
+                .put("notify", NotifyService.enabled(this@MainActivity))
                 .toString()
         }
     }

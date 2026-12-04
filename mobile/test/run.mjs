@@ -62,4 +62,19 @@ assert.match(last.systemInstruction.parts[0].text, /Saved contacts: Rahul/);
 // calendar time handling (local time, no offset)
 assert.deepEqual(eventTimes("2026-12-05T15:00"), { start: { dateTime: "2026-12-05T15:00:00", timeZone: "Asia/Kolkata" }, end: { dateTime: "2026-12-05T15:30:00", timeZone: "Asia/Kolkata" } });
 assert.equal(eventTimes("2026-12-05T15:00:00Z").end.dateTime, "2026-12-05T15:30:00.000Z");
+// phone notifications: only what the phone sent, filtered by app, marked untrusted
+const now = Date.now();
+const phone = { app: true, notifications: [
+  { app: "WhatsApp", title: "Rahul", text: "Rahul: running late", time: now - 60000 },
+  { app: "Instagram", title: "Instagram", text: "priya liked your post", time: now - 120000 },
+  { app: "WhatsApp", title: "Old", text: "yesterday", time: now - 30 * 3600000 } ] };
+script = [call({ name: "phone_notifications", args: { app: "whatsapp" } }), text("Rahul says he's running late.")];
+r = await run(chat, { message: "any new whatsapp messages?", phone });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+const got = last.contents.at(-1).parts[0].functionResponse.response.result;
+assert.equal(got.count, 1); assert.equal(got.untrusted_notifications[0].from, "Rahul");
+script = [call({ name: "phone_notifications", args: {} }), text("Turn it on.")];
+await run(chat, { message: "any new messages?", phone: { app: true, notifications: null } });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.match(last.contents.at(-1).parts[0].functionResponse.response.result, /Notification access is off/);
 console.log("ultron mobile tests ok");
