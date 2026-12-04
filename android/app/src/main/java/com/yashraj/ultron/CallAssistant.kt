@@ -34,8 +34,11 @@ object CallAssistant {
         "com.samsung.android.incallui", "com.android.incallui",
     )
     // Small offline vocabulary for call commands: fast and accurate, works while the phone rings.
-    private const val CALL_GRAMMAR = "[\"answer\", \"answer it\", \"accept\", \"pick up\", \"receive\", \"yes\", \"decline\", \"reject\", \"cut\", \"cut it\", \"busy\", \"no\", \"ignore\", \"screen\", \"screen it\", \"who is it\", \"[unk]\"]"
-    private val ANSWER = Regex("\\b(answer|accept|pick( it)? up|receive|attend|haan|uthao|utha lo|yes|connect)\\b", RegexOption.IGNORE_CASE)
+    private const val CALL_GRAMMAR = "[\"answer\", \"answer it\", \"answer the call\", \"accept\", \"pick up\", \"pick it up\", \"receive\", \"receive it\", \"yes\", \"okay\", \"decline\", \"reject\", \"cut\", \"cut it\", \"busy\", \"no\", \"ignore\", \"screen\", \"screen it\", \"who is it\", \"[unk]\"]"
+    // Clear multi-syllable words act at once (even mid-word); short ones (yes / no / cut) only when the phrase is complete.
+    private val STRONG = Regex("\\b(answer|accept|receive|pick( it)? up|decline|reject|ignore|screen|who is it)\\b", RegexOption.IGNORE_CASE)
+    private val WEAK = Regex("^(yes|okay|no|cut( it)?|busy)$", RegexOption.IGNORE_CASE)
+    private val ANSWER = Regex("\\b(answer|accept|pick( it)? up|receive|attend|haan|uthao|utha lo|yes|okay|ok|connect)\\b", RegexOption.IGNORE_CASE)
     private val DECLINE = Regex("\\b(decline|reject|cut|busy|ignore|no|nahi|mat|later|disconnect)\\b", RegexOption.IGNORE_CASE)
     private val SCREEN = Regex("\\b(screen|who is it|kaun|ask (him|her|them)|find out)\\b", RegexOption.IGNORE_CASE)
 
@@ -111,7 +114,7 @@ object CallAssistant {
             ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         log("ringing: $name · listener ${if (canListen) "ready" else if (WakeService.instance == null) "not running" else "not set up"} · " +
             "phone-calls permission ${if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) "yes" else "NO"}")
-        if (canListen) sayUltron(ctx, "$title, $spoken is calling. Answer or decline?") { listen(ctx) }
+        if (canListen) sayUltron(ctx, "$title, $spoken is calling. Answer?") { main.postDelayed({ listen(ctx) }, 450) } // let the speaker go quiet first
         else sayUltron(ctx, "$title, $spoken is calling.") { restoreRing(ctx); restoreVolume(ctx) }
     }
 
@@ -122,13 +125,13 @@ object CallAssistant {
         if (key.isBlank()) { say(ctx, text, then); return }
         var settled = false
         val fallback = Runnable { if (!settled) { settled = true; say(ctx, text, then) } }
-        main.postDelayed(fallback, 3500)
+        main.postDelayed(fallback, 1800)
         Thread {
             try {
                 val body = org.json.JSONObject().put("text", text).put("voice", p.getString("tVoice", "en-US-ChristopherNeural"))
                     .put("pitch", p.getInt("depth", -12)).put("rate", p.getInt("tRate", -6)).toString()
                 val c = java.net.URL(MainActivity.HOME.substringBefore("/?") + "/api/tts").openConnection() as java.net.HttpURLConnection
-                c.requestMethod = "POST"; c.connectTimeout = 3000; c.readTimeout = 4000; c.doOutput = true
+                c.requestMethod = "POST"; c.connectTimeout = 1500; c.readTimeout = 2500; c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("x-ultron-key", key)
                 c.outputStream.use { it.write(body.toByteArray()) }
                 if (c.responseCode != 200) throw IllegalStateException("tts ${c.responseCode}")
@@ -165,8 +168,10 @@ object CallAssistant {
     private fun listen(ctx: Context) {
         if (ringing == null) return
         val svc = WakeService.instance ?: run { restoreRing(ctx); return }
-        log("listening for answer / decline")
-        svc.listenCommand(partial = { }, done = { t -> main.post { decide(ctx, if (t.startsWith("!")) "" else t) } }, grammar = CALL_GRAMMAR, timeoutMs = 6000)
+        log("listening for answer / decline (until it stops ringing)")
+        svc.listenCommand(partial = { }, done = { t -> main.post { decide(ctx, if (t.startsWith("!")) "" else t) } }, grammar = CALL_GRAMMAR,
+            timeoutMs = 25000,
+            match = { t, final -> val x = t.trim().lowercase(); STRONG.containsMatchIn(x) || (final && WEAK.matches(x)) })
     }
 
     private fun decide(ctx: Context, said: String) {
@@ -192,7 +197,7 @@ object CallAssistant {
                 restoreRing(ctx)
                 say(ctx, "Tap Screen call, sir. Google will ask who is calling and why.") {}
             }
-            tries++ < 1 -> say(ctx, if (said.isBlank()) "Sorry, I didn't catch that. Answer or decline?" else "Say answer, or decline.") { listen(ctx) }
+            tries++ < 1 -> listen(ctx) // still ringing: keep listening quietly (no repeated questions)
             else -> { restoreRing(ctx); restoreVolume(ctx) } // let it ring normally
         }
     }
@@ -217,7 +222,7 @@ object CallAssistant {
         try { ctx.sendBroadcast(Intent("com.yashraj.ultron.CALL_STATE").setPackage(ctx.packageName).putExtra("state", state)) } catch (_: Exception) { }
     }
 
-    private fun stopListening() { try { stt?.destroy() } catch (_: Exception) { }; stt = null }
+    private fun stopListening() { try { stt?.destroy() } catch (_: Exception) { }; stt = null; WakeService.instance?.stopCommand() }
 
     private var savedVolume = -1
     private fun louder(ctx: Context) {

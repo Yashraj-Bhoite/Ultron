@@ -337,7 +337,8 @@ class WakeService : Service() {
      * Recognise one spoken command offline with the same Vosk model (used on the lock screen, where
      * Google's recognizer often refuses). Partial text goes to [partial]; [done] gets the final text ("" = silence).
      */
-    fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit, grammar: String? = null, timeoutMs: Int = 9000) {
+    fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit, grammar: String? = null, timeoutMs: Int = 9000,
+                      match: ((String, Boolean) -> Boolean)? = null) {
         main.post {
             val m = model ?: run { done("!nomodel"); return@post }
             conversation = true
@@ -355,9 +356,16 @@ class WakeService : Service() {
                 speech = SpeechService(rec, 16000f).also {
                     it.startListening(object : RecognitionListener {
                         private fun text(json: String?, key: String) = try { JSONObject(json ?: "{}").optString(key) } catch (_: Exception) { "" }
-                        override fun onPartialResult(h: String?) { val t = text(h, "partial"); if (t.isNotBlank()) partial(t) }
-                        override fun onResult(h: String?) { val t = text(h, "text"); if (t.isNotBlank()) finish(t) }
-                        override fun onFinalResult(h: String?) { finish(text(h, "text")) }
+                        // With [match]: keep listening through noise and other words until something matches (or time runs out).
+                        override fun onPartialResult(h: String?) {
+                            val t = text(h, "partial"); if (t.isBlank()) return
+                            partial(t); if (match?.invoke(t, false) == true) finish(t)
+                        }
+                        override fun onResult(h: String?) {
+                            val t = text(h, "text"); if (t.isBlank()) return
+                            if (match == null || match(t, true)) finish(t)
+                        }
+                        override fun onFinalResult(h: String?) { val t = text(h, "text"); finish(if (match == null || match(t, true)) t else "") }
                         override fun onError(e: Exception?) { finish("") }
                         override fun onTimeout() { finish("") }
                     }, timeoutMs)
