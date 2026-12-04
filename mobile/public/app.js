@@ -725,6 +725,13 @@ async function ask(text) {
       let list = null; try { list = JSON.parse(NATIVE.notifications(1440)); } catch { list = null; }
       phone.notifications = list;
     }
+    // Location goes to Ultron only when the question needs it.
+    if (NATIVE?.location && /\b(where am i|location|locate|which (area|place|city)|address|near ?me|nearby|nearest|around here|weather|how far|distance|traffic|kahan|kaha hu)\b/i.test(text)) {
+      const raw = String(NATIVE.location() || "");
+      if (raw.startsWith("!")) phone.location = { error: raw.slice(1) };
+      else { try { phone.location = JSON.parse(raw); } catch { phone.location = { error: "nofix" }; } }
+      logEvent(`location: ${phone.location.error || `±${phone.location.acc} m`}`);
+    }
     const out = await api("/api/chat", { message: text, history, phone, prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title } });
     typing(false);
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
@@ -1082,6 +1089,7 @@ function renderNative() {
   $("nativeRows").innerHTML =
     row(s.mic, "Microphone", "", "permissions") +
     row(s.notifications, "Notifications", "", "permissions") +
+    (s.location === undefined ? "" : row(s.location, "Location", "For “where am I”, weather here, nearby", "location")) +
     row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
     row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube, calls", "notify") +

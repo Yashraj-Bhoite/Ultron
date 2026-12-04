@@ -212,6 +212,7 @@ class MainActivity : Activity() {
             "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             "permissions" -> { askBasics(); return }
+            "location" -> { requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 4); return }
             "phone" -> { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS, Manifest.permission.ANSWER_PHONE_CALLS), 3); return }
             "notify" -> if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, android.content.ComponentName(this, NotifyService::class.java).flattenToString())
@@ -412,12 +413,40 @@ class MainActivity : Activity() {
             prefs.edit().putString("tVoice", voice).putInt("depth", depth).putInt("tRate", rate).putString("title", title.take(20).ifBlank { "Sir" }).apply()
         }
         @JavascriptInterface fun setCalls(on: Boolean) { prefs.edit().putBoolean("calls", on).apply() }
+        /** Current position as JSON {lat, lon, acc, age} (fresh fix up to 5 s, else the last known), or "" if off/denied. */
+        @JavascriptInterface fun location(): String {
+            val ok = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (!ok) { main.post { requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 4) }; return "!permission" }
+            val lm = getSystemService(android.location.LocationManager::class.java) ?: return "!off"
+            if (Build.VERSION.SDK_INT >= 28 && !lm.isLocationEnabled) return "!off"
+            @Suppress("MissingPermission")
+            fun last(): android.location.Location? = lm.getProviders(true).mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
+                .maxByOrNull { it.time }
+            var loc = last()
+            val stale = loc == null || System.currentTimeMillis() - loc.time > 2 * 60_000
+            if (stale && Build.VERSION.SDK_INT >= 30) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                val provider = if (lm.isProviderEnabled(android.location.LocationManager.FUSED_PROVIDER)) android.location.LocationManager.FUSED_PROVIDER
+                    else if (lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)) android.location.LocationManager.GPS_PROVIDER
+                    else android.location.LocationManager.NETWORK_PROVIDER
+                try {
+                    @Suppress("MissingPermission")
+                    lm.getCurrentLocation(provider, null, mainExecutor) { l -> if (l != null) loc = l; latch.countDown() }
+                    latch.await(4, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: Exception) { }
+            }
+            val l = loc ?: return "!nofix"
+            return JSONObject().put("lat", l.latitude).put("lon", l.longitude).put("acc", l.accuracy.toInt())
+                .put("age", ((System.currentTimeMillis() - l.time) / 1000).toInt()).toString()
+        }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
             return JSONObject()
                 .put("version", BuildConfigCompat.code(this@MainActivity))
                 .put("mic", hasMic())
                 .put("notifications", hasNotify())
+                .put("location", checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                 .put("overlay", Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this@MainActivity))
                 .put("battery", pm?.isIgnoringBatteryOptimizations(packageName) == true)
                 .put("wakeWanted", wakeWanted())

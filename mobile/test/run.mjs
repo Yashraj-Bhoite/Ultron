@@ -181,6 +181,19 @@ assert.deepEqual(r.body, { text: "Where is the station?", to: "en" });
 const { textOf } = await import("../lib/gemini.js");
 assert.equal(textOf({ parts: [{ text: "Planning the answer", thought: true }, { text: "Your meeting is at 4 PM, sir." }, { text: "Your meeting is at 4 PM, sir." }] }), "Your meeting is at 4 PM, sir.");
 assert.equal(textOf({ parts: [{ text: "It's sunny in Pune today. It's sunny in Pune today. Carry water." }] }), "It's sunny in Pune today. Carry water.");
+// location: answered from the phone's GPS, never "open maps yourself"
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, o) => String(url).includes("nominatim") ? new Response(JSON.stringify({ name: "", display_name: "FC Road, Shivajinagar, Pune", address: { suburb: "Shivajinagar", road: "FC Road", city: "Pune", state: "Maharashtra", postcode: "411004" } })) : realFetch(url, o);
+script = [call({ name: "my_location", args: {} }), text("You're on FC Road in Shivajinagar, Pune, sir.")];
+r = await run(chat, { message: "where am i", phone: { app: true, location: { lat: 18.52, lon: 73.84, acc: 12 } } });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+const loc = last.contents.at(-1).parts[0].functionResponse.response.result;
+assert.equal(loc.city, "Pune"); assert.equal(loc.area, "Shivajinagar");
+script = [call({ name: "my_location", args: {} }), text("Location is off.")];
+await run(chat, { message: "where am i", phone: { app: true, location: { error: "off" } } });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.match(JSON.stringify(last.contents.at(-1)), /switched off/);
+globalThis.fetch = realFetch;
 // Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup
 script = [{ status: 503, msg: "overloaded" }, { status: 503, msg: "overloaded" }, { status: 429, msg: "Resource exhausted, retry in 20s" }, text("Back again, sir.")];
 let t1 = Date.now();
