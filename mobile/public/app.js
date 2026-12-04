@@ -917,7 +917,8 @@ function renderNative() {
     row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube, calls", "notify") +
     row(s.phone, "Contacts, calls & SMS", "Call or text anyone by name", "phone") +
     row(/listening|paused|command/.test(s.wake), "Wake word", s.wake, "permissions") +
-    `<p class="note" style="margin:4px 2px 0">Wake listener last heard: ${esc(s.heard || "nothing yet")}</p>`;
+    `<p class="note" style="margin:4px 2px 0">Wake listener last heard: ${esc(s.heard || "nothing yet")}</p>` +
+    (s.callLog ? `<p class="note" style="margin:8px 2px 0;white-space:pre-line"><b>Last call</b>\n${esc(s.callLog)}</p>` : "");
   $$("[data-setup]", card).forEach((b) => (b.onclick = () => NATIVE.setup(b.dataset.setup)));
   const ct = $("callsToggle"); if (ct) { ct.checked = s.calls !== false; ct.onchange = () => NATIVE.setCalls(ct.checked); }
 }

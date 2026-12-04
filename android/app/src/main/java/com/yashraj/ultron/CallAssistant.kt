@@ -39,6 +39,15 @@ object CallAssistant {
     private val DECLINE = Regex("\\b(decline|reject|cut|busy|ignore|no|nahi|mat|later|disconnect)\\b", RegexOption.IGNORE_CASE)
     private val SCREEN = Regex("\\b(screen|who is it|kaun|ask (him|her|them)|find out)\\b", RegexOption.IGNORE_CASE)
 
+    /** Last call events, shown in Ultron › Advanced › Diagnostics. */
+    val events = ArrayDeque<String>()
+    fun log(msg: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date())
+        synchronized(events) { events.addLast("$t  $msg"); while (events.size > 14) events.removeFirst() }
+        Log.i(TAG, msg)
+    }
+    fun eventsText(): String = synchronized(events) { events.joinToString("\n") }
+
     private class Ringing(val key: String, val name: String, val answer: PendingIntent?, val decline: PendingIntent?)
 
     private val main = Handler(Looper.getMainLooper())
@@ -100,6 +109,8 @@ object CallAssistant {
         notifyApp(ctx, "ringing")
         val canListen = WakeService.instance != null && WakeService.modelReady(ctx) &&
             ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        log("ringing: $name · listener ${if (canListen) "ready" else if (WakeService.instance == null) "not running" else "not set up"} · " +
+            "phone-calls permission ${if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) "yes" else "NO"}")
         if (canListen) sayUltron(ctx, "$title, $spoken is calling. Answer or decline?") { listen(ctx) }
         else sayUltron(ctx, "$title, $spoken is calling.") { restoreRing(ctx); restoreVolume(ctx) }
     }
@@ -154,35 +165,51 @@ object CallAssistant {
     private fun listen(ctx: Context) {
         if (ringing == null) return
         val svc = WakeService.instance ?: run { restoreRing(ctx); return }
+        log("listening for answer / decline")
         svc.listenCommand(partial = { }, done = { t -> main.post { decide(ctx, if (t.startsWith("!")) "" else t) } }, grammar = CALL_GRAMMAR, timeoutMs = 6000)
     }
 
     private fun decide(ctx: Context, said: String) {
         stopListening()
         val call = ringing ?: run { restoreRing(ctx); return }
-        Log.i(TAG, "heard: $said")
+        log("heard: \"${said.ifBlank { "(nothing)" }}\"")
         when {
-            ANSWER.containsMatchIn(said) -> { restoreRing(ctx); restoreVolume(ctx); press(ctx, call.answer, answer = true); WakeService.instance?.pauseWake(60 * 60 * 1000L) }
-            DECLINE.containsMatchIn(said) -> { restoreRing(ctx); restoreVolume(ctx); press(ctx, call.decline, answer = false); WakeService.instance?.resumeWake() }
+            ANSWER.containsMatchIn(said) -> {
+                restoreRing(ctx); restoreVolume(ctx)
+                val how = press(ctx, call.answer, answer = true)
+                log("answer → $how")
+                if (how.startsWith("failed")) say(ctx, "I couldn't answer. Please allow the Phone calls permission in Ultron settings.") {}
+                WakeService.instance?.pauseWake(60 * 60 * 1000L)
+            }
+            DECLINE.containsMatchIn(said) -> {
+                restoreRing(ctx); restoreVolume(ctx)
+                val how = press(ctx, call.decline, answer = false)
+                log("decline → $how")
+                if (how.startsWith("failed")) say(ctx, "I couldn't decline it, sir.") {}
+                WakeService.instance?.resumeWake()
+            }
             SCREEN.containsMatchIn(said) -> {
                 restoreRing(ctx)
                 say(ctx, "Tap Screen call, sir. Google will ask who is calling and why.") {}
             }
-            tries++ < 1 -> say(ctx, "Answer or decline, sir?") { listen(ctx) }
+            tries++ < 1 -> say(ctx, if (said.isBlank()) "Sorry, I didn't catch that. Answer or decline?" else "Say answer, or decline.") { listen(ctx) }
             else -> { restoreRing(ctx); restoreVolume(ctx) } // let it ring normally
         }
     }
 
     @Suppress("MissingPermission", "DEPRECATION")
-    private fun press(ctx: Context, pi: PendingIntent?, answer: Boolean) {
+    private fun press(ctx: Context, pi: PendingIntent?, answer: Boolean): String {
         if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
             try {
                 val tm = ctx.getSystemService(TelecomManager::class.java)
-                if (answer) { tm.acceptRingingCall(); return }
-                if (tm.endCall()) return
-            } catch (e: Exception) { Log.w(TAG, "telecom failed", e) }
+                if (answer) { tm.acceptRingingCall(); return "ok (phone API)" }
+                if (tm.endCall()) return "ok (phone API)"
+            } catch (e: Exception) { log("phone API error: ${e.javaClass.simpleName}") }
         }
-        try { pi?.send() } catch (e: Exception) { Log.w(TAG, "notification action failed", e) }
+        return try {
+            if (pi == null) "failed: no button and no Phone calls permission"
+            else { pi.send(); "sent to the call button" }
+        } catch (e: Exception) { "failed: ${e.javaClass.simpleName}" }
     }
 
     /** Tell the open Ultron screen a call is ringing (it stops talking and listening). */

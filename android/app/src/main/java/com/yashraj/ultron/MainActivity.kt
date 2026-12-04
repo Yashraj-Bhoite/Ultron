@@ -169,6 +169,7 @@ class MainActivity : Activity() {
         val need = mutableListOf<String>()
         if (!hasMic()) need += Manifest.permission.RECORD_AUDIO
         if (!hasNotify()) need += Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) need += Manifest.permission.ANSWER_PHONE_CALLS
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
     }
 
@@ -390,6 +391,7 @@ class MainActivity : Activity() {
                 .put("model", WakeService.modelReady(this@MainActivity))
                 .put("notify", NotifyService.enabled(this@MainActivity))
                 .put("heard", WakeService.heard)
+                .put("callLog", CallAssistant.eventsText())
                 .put("wakeMode", WakeService.mode(this@MainActivity))
                 .put("phrases", org.json.JSONArray(WakeService.learned(this@MainActivity)))
                 .put("calls", prefs.getBoolean("calls", true))
