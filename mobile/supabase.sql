@@ -15,3 +15,8 @@ create table if not exists ultron_memory (
 -- Lock both tables: only Ultron's server (secret key) can read or write them.
 alter table kv enable row level security;
 alter table ultron_memory enable row level security;
+-- Newer Supabase projects don't expose new tables automatically: allow the server key only.
+grant usage on schema public to service_role;
+grant all on table kv, ultron_memory to service_role;
+grant usage, select on sequence ultron_memory_id_seq to service_role;
+revoke all on table kv, ultron_memory from anon, authenticated;
