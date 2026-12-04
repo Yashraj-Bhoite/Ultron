@@ -172,6 +172,37 @@ class WakeService : Service(), RecognitionListener {
         }
     }
 
+    /**
+     * Recognise one spoken command offline with the same Vosk model (used on the lock screen, where
+     * Google's recognizer often refuses). Partial text goes to [partial]; [done] gets the final text ("" = silence).
+     */
+    fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit) {
+        main.post {
+            val m = model ?: run { done("!nomodel"); return@post }
+            speech?.stop(); speech?.shutdown(); speech = null
+            main.removeCallbacks(autoResume)
+            var finished = false
+            val finish = { text: String ->
+                if (!finished) { finished = true; main.post { speech?.stop(); speech?.shutdown(); speech = null; done(text) } }
+            }
+            try {
+                val rec = Recognizer(m, 16000f)
+                state = "command"
+                speech = SpeechService(rec, 16000f).also {
+                    it.startListening(object : RecognitionListener {
+                        private fun text(json: String?, key: String) = try { JSONObject(json ?: "{}").optString(key) } catch (_: Exception) { "" }
+                        override fun onPartialResult(h: String?) { val t = text(h, "partial"); if (t.isNotBlank()) partial(t) }
+                        override fun onResult(h: String?) { val t = text(h, "text"); if (t.isNotBlank()) finish(t) }
+                        override fun onFinalResult(h: String?) { finish(text(h, "text")) }
+                        override fun onError(e: Exception?) { finish("") }
+                        override fun onTimeout() { finish("") }
+                    }, 9000)
+                }
+            } catch (e: Exception) { Log.w(TAG, "command listen failed", e); finish("") }
+            main.postDelayed(autoResume, 90000)
+        }
+    }
+
     /** Free the microphone for the normal speech recognizer (or while Ultron speaks). */
     fun pauseWake(maxMs: Long = 90000) {
         main.post {

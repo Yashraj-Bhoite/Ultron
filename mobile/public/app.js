@@ -28,6 +28,12 @@ const store = {
   set history(v) { localStorage.setItem("ultron_history", JSON.stringify(v.slice(-40))); },
 };
 const diag = { model: "—", ms: "—", tools: "—", google: "—", memory: "—" };
+const events = [];
+function logEvent(msg) {
+  const t = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  events.push(`${t}  ${msg}`); if (events.length > 30) events.shift();
+}
+window.__ultronLog = logEvent;
 
 // ---------------- small helpers ----------------
 function toast(text) {
@@ -301,6 +307,8 @@ async function sayCloud(text) {
   if (!r) r = await ttsRequest(text);
   if (!r.ok) throw new Error(`voice ${r.status}`);
   const ctx = audioCtx();
+  if (ctx.state !== "running") { try { await Promise.race([ctx.resume(), new Promise((z) => setTimeout(z, 600))]); } catch { /* checked below */ } }
+  if (ctx.state !== "running") throw new Error("audio blocked");
   const buf = await ctx.decodeAudioData(await r.arrayBuffer());
   const k = Number(prefs.fx) || 0;
   const src = ctx.createBufferSource(); src.buffer = buf;
@@ -337,13 +345,31 @@ async function sayCloud(text) {
       R.pulse = Math.max(R.pulse, Math.min(1, Math.sqrt(sum / data.length) / 28));
       requestAnimationFrame(meter);
     };
-    src.onended = () => { if (osc) try { osc.stop(); } catch { /* stopped */ } if (cloudSrc === src) cloudSrc = null; done(); };
+    let over = false;
+    const end = () => { if (over) return; over = true; if (osc) try { osc.stop(); } catch { /* stopped */ } if (cloudSrc === src) cloudSrc = null; done(); };
+    src.onended = end;
+    setTimeout(end, buf.duration * 1000 + 2500); // safety: never stay stuck "speaking"
     src.start(); meter();
   });
 }
 
 function sayDevice(text) {
-  return new Promise((done) => {
+  const limit = 3000 + text.length * 110; // safety: never wait forever
+  if (NATIVE) {
+    return new Promise((done) => {
+      let over = false;
+      const end = () => { if (!over) { over = true; window.__ultronSpoken = null; done(); } };
+      window.__ultronSpoken = end;
+      const pump = setInterval(() => { if (over) clearInterval(pump); else R.pulse = Math.max(R.pulse, 0.35 + Math.random() * 0.5); }, 120);
+      if (!NATIVE.speak(text)) { logEvent("voice: phone voice not ready"); end(); return; }
+      logEvent("voice: phone voice");
+      setTimeout(end, limit);
+    });
+  }
+  return new Promise((resolve) => {
+    let over = false;
+    const done = () => { if (!over) { over = true; resolve(); } };
+    setTimeout(done, limit);
     if (!("speechSynthesis" in window)) return done();
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -357,6 +383,7 @@ function sayDevice(text) {
 }
 
 function stopSpeaking() {
+  NATIVE?.stopSpeak?.(); if (window.__ultronSpoken) window.__ultronSpoken();
   if (cloudSrc) { try { cloudSrc.stop(); } catch { /* ended */ } cloudSrc = null; }
   if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
@@ -369,8 +396,8 @@ async function say(text) {
   NATIVE?.speaking(true);
   try {
     if (prefs.cloudVoice && store.pw && cloudFail < 3) {
-      try { await sayCloud(text); cloudFail = 0; }
-      catch { cloudFail++; await sayDevice(text); }
+      try { await sayCloud(text); cloudFail = 0; logEvent("voice: Ultron cloud voice"); }
+      catch (e) { cloudFail++; logEvent(`voice: cloud failed (${e.message})`); await sayDevice(text); }
     } else await sayDevice(text);
   } finally {
     speaking = false; NATIVE?.speaking(false);
@@ -460,7 +487,7 @@ async function ask(text) {
     if (later.length) { later.forEach(runAction); if (NATIVE) { sleepSession(true); NATIVE.idle(); } return; } // went to another app
     if (awake()) { touch(); if (NATIVE) setTimeout(() => listen(false), 250); }
   } catch (e) {
-    typing(false);
+    typing(false); logEvent(`error: ${e.message.slice(0, 60)}`);
     add("model", e.message, { err: true }); chime("error");
     if (e.auth) openSettings("general");
   } finally {
@@ -499,6 +526,7 @@ function listen(continuous) {
   if (NATIVE) {
     if (speaking || busy) return;
     recActive = true; nativeTurn = true;
+    logEvent("listening");
     setState("listening", "LISTENING", "Listening…");
     NATIVE.listen(prefs.recLang);
     return;
@@ -702,7 +730,8 @@ function renderDiag() {
   const rows = { "Last model": diag.model, "Response time": diag.ms, "Tools used": diag.tools, Google: diag.google,
     Memory: diag.memory, Voices: `${voices.length} available`, "Speech input": NATIVE ? "Android recognizer" : SR ? "supported" : "not supported",
     "Running as": NATIVE ? `Android app v${NATIVE.version()}` : matchMedia("(display-mode: standalone)").matches ? "installed web app" : "browser tab" };
-  $("diag").innerHTML = Object.entries(rows).map(([k, v]) => `<span>${esc(k)}</span><b>${esc(v)}</b>`).join("");
+  $("diag").innerHTML = Object.entries(rows).map(([k, v]) => `<span>${esc(k)}</span><b>${esc(v)}</b>`).join("") +
+    `<span>Recent events</span><b style="white-space:pre-line;font-weight:400">${esc(events.slice(-12).join("\n") || "none yet")}</b>`;
 }
 
 async function loadMemory() {
@@ -736,7 +765,8 @@ if (NATIVE) {
   window.__ultronHeard = (text, final, err) => {
     if (!final) { if (text) { touch(); $("caption").textContent = text; $("caption").classList.remove("dim"); } return; }
     recActive = false; $("micBtn").classList.remove("live");
-    if (text && text.trim()) { lastHeard = text; if (awake()) touch(); return ask(text.trim()); }
+    if (text && text.trim()) { logEvent(`heard: "${text.trim().slice(0, 40)}"`); lastHeard = text; if (awake()) touch(); return ask(text.trim()); }
+    if (err) logEvent(`listen ended: ${err}`);
     nativeTurn = false;
     // silence: keep listening until the 60 s window closes, then sleep until "Ultron"
     if (awake() && !busy && !speaking) setTimeout(() => { if (awake() && !recActive && !busy && !speaking) listen(false); }, err === "e8" ? 700 : 250);
@@ -745,6 +775,7 @@ if (NATIVE) {
   window.__ultronListening = () => setState("listening", "LISTENING");
   window.__ultronLevel = (rms) => { R.pulse = Math.max(R.pulse, Math.min(1, (rms + 2) / 10)); };
   window.__ultronWake = () => {
+    logEvent(`wake word${NATIVE.isLocked?.() ? " (locked)" : ""}`);
     if (speaking) stopSpeaking();
     chime("wake"); buzz(20);
     wakeSession();

@@ -15,6 +15,8 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.app.KeyguardManager
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -43,6 +45,8 @@ class MainActivity : Activity() {
     private var pageReady = false
     private var pendingWake = false
     private val prefs by lazy { getSharedPreferences("ultron", MODE_PRIVATE) }
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(saved: Bundle?) {
@@ -83,7 +87,21 @@ class MainActivity : Activity() {
         if (saved != null) web.restoreState(saved) else web.loadUrl(HOME)
         askBasics()
         handle(intent)
+        // Built-in Android voice: backup when the cloud voice can't play (offline, lock screen).
+        tts = TextToSpeech(this) { st ->
+            ttsReady = st == TextToSpeech.SUCCESS
+            if (ttsReady) tts?.apply {
+                language = java.util.Locale("en", "IN"); setPitch(0.78f)
+                setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) { js("window.__ultronSpoken && window.__ultronSpoken()") }
+                    @Deprecated("old API") override fun onError(id: String?) { js("window.__ultronSpoken && window.__ultronSpoken()") }
+                })
+            }
+        }
     }
+
+    private fun locked() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); web.saveState(out) }
 
@@ -95,7 +113,7 @@ class MainActivity : Activity() {
         if (wakeWanted() && hasMic() && WakeService.instance == null) WakeService.start(this)
     }
 
-    override fun onDestroy() { stt?.destroy(); stt = null; super.onDestroy() }
+    override fun onDestroy() { stt?.destroy(); stt = null; tts?.shutdown(); tts = null; super.onDestroy() }
 
     @Deprecated("Back keeps Ultron running in the background")
     override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
@@ -165,10 +183,22 @@ class MainActivity : Activity() {
 
     // ---- speech recognition (Google on-device recognizer) ------------------------------
 
+    private fun listenOffline() {
+        val svc = WakeService.instance
+        if (svc == null) { js("window.__ultronHeard('', true, 'offline-unavailable')"); return }
+        js("window.__ultronLog && window.__ultronLog('listen: offline (locked)')")
+        js("window.__ultronListening && window.__ultronListening(true)")
+        svc.listenCommand(
+            partial = { t -> js("window.__ultronHeard(${JSONObject.quote(t)}, false)") },
+            done = { t -> js("window.__ultronHeard(${JSONObject.quote(if (t.startsWith("!")) "" else t)}, true${if (t.isBlank()) ", 'silence'" else ""})") },
+        )
+    }
+
     private fun listen(lang: String) {
         WakeService.instance?.pauseWake()
         stt?.destroy()
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("window.__ultronHeard('', true, 'unavailable')"); return }
+        if (locked() && WakeService.instance != null && WakeService.modelReady(this)) { listenOffline(); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { listenOffline(); return }
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         stt = r
         r.setRecognitionListener(object : RecognitionListener {
@@ -177,7 +207,11 @@ class MainActivity : Activity() {
             override fun onRmsChanged(rms: Float) { js("window.__ultronLevel && window.__ultronLevel($rms)") }
             override fun onBufferReceived(b: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onError(error: Int) { js("window.__ultronHeard('', true, 'e$error')") }
+            override fun onError(error: Int) {
+                // 5 client, 9 permissions, 11 server disconnected, 13 language unavailable: Google refused (often when locked)
+                if (error in setOf(5, 9, 11, 12, 13) && WakeService.instance != null) { js("window.__ultronLog && window.__ultronLog('google stt e$error → offline')"); listenOffline() }
+                else js("window.__ultronHeard('', true, 'e$error')")
+            }
             override fun onResults(b: Bundle?) {
                 val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
                 js("window.__ultronHeard(${JSONObject.quote(text)}, true)")
@@ -221,9 +255,8 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun listen(lang: String) { main.post { this@MainActivity.listen(lang) } }
         @JavascriptInterface fun stopListen() { main.post { stt?.cancel() } }
-        @JavascriptInterface fun speaking(on: Boolean) {
-            if (on) WakeService.instance?.pauseWake() else main.postDelayed({ WakeService.instance?.resumeWake() }, 500)
-        }
+        // While Ultron talks the wake word pauses; it resumes only when the page says the conversation is over (idle()).
+        @JavascriptInterface fun speaking(on: Boolean) { if (on) WakeService.instance?.pauseWake() }
         /** The page calls this when a conversation is over: wake word listens again. */
         @JavascriptInterface fun idle() { main.postDelayed({ WakeService.instance?.resumeWake() }, 400) }
         @JavascriptInterface fun setWake(on: Boolean) {
@@ -234,6 +267,14 @@ class MainActivity : Activity() {
         @JavascriptInterface fun setup(what: String) { main.post { openSetup(what) } }
         /** Recent phone notifications (WhatsApp, Instagram, YouTube…) — only read when you ask Ultron about them. */
         @JavascriptInterface fun notifications(minutes: Int): String = if (NotifyService.enabled(this@MainActivity)) NotifyService.recent(minutes) else "null"
+        /** Speak with the phone's own voice (backup). Calls window.__ultronSpoken() when finished. */
+        @JavascriptInterface fun speak(text: String): Boolean {
+            if (!ttsReady) return false
+            main.post { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ultron") }
+            return true
+        }
+        @JavascriptInterface fun stopSpeak() { main.post { tts?.stop() } }
+        @JavascriptInterface fun isLocked(): Boolean = locked()
         /** Keep the screen on while a conversation is active (so it doesn't lock mid-answer). */
         @JavascriptInterface fun keepOn(on: Boolean) {
             main.post {
