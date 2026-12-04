@@ -84,6 +84,7 @@ object CallAssistant {
         if (ringing?.key != key) return
         ringing = null
         stopListening(); restoreRing(ctx); restoreVolume(ctx)
+        notifyApp(ctx, "ended")
         WakeService.instance?.resumeWake()
     }
 
@@ -96,8 +97,11 @@ object CallAssistant {
         val spoken = name.replace(Regex("[+\\d]{6,}")) { m -> m.value.toCharArray().joinToString(" ") }
         val p = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE)
         val title = p.getString("title", "Sir") ?: "Sir"
-        val line = "$title, $spoken is calling. Answer or decline?"
-        sayUltron(ctx, line) { listen(ctx) }
+        notifyApp(ctx, "ringing")
+        val canListen = WakeService.instance != null && WakeService.modelReady(ctx) &&
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (canListen) sayUltron(ctx, "$title, $spoken is calling. Answer or decline?") { listen(ctx) }
+        else sayUltron(ctx, "$title, $spoken is calling.") { restoreRing(ctx); restoreVolume(ctx) }
     }
 
     /** Ultron's deep cloud voice for the announcement; falls back to the phone voice after 3.5 s. */
@@ -149,31 +153,8 @@ object CallAssistant {
 
     private fun listen(ctx: Context) {
         if (ringing == null) return
-        val svc = WakeService.instance
-        if (svc != null && WakeService.modelReady(ctx)) {
-            svc.listenCommand(partial = { }, done = { t -> main.post { decide(ctx, if (t.startsWith("!")) "" else t) } }, grammar = CALL_GRAMMAR, timeoutMs = 6000)
-            return
-        }
-        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
-            !SpeechRecognizer.isRecognitionAvailable(ctx)) { restoreRing(ctx); return }
-        stopListening()
-        val r = SpeechRecognizer.createSpeechRecognizer(ctx.applicationContext)
-        stt = r
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(b: Bundle?) { decide(ctx, b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ") ?: "") }
-            override fun onError(error: Int) { decide(ctx, "") }
-            override fun onReadyForSpeech(p: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(v: Float) {}
-            override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(b: Bundle?) {}
-            override fun onEvent(t: Int, p: Bundle?) {}
-        })
-        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3))
+        val svc = WakeService.instance ?: run { restoreRing(ctx); return }
+        svc.listenCommand(partial = { }, done = { t -> main.post { decide(ctx, if (t.startsWith("!")) "" else t) } }, grammar = CALL_GRAMMAR, timeoutMs = 6000)
     }
 
     private fun decide(ctx: Context, said: String) {
@@ -194,15 +175,19 @@ object CallAssistant {
 
     @Suppress("MissingPermission", "DEPRECATION")
     private fun press(ctx: Context, pi: PendingIntent?, answer: Boolean) {
-        try {
-            if (pi != null) { pi.send(); return }
-        } catch (e: Exception) { Log.w(TAG, "notification action failed", e) }
-        try { // fallback needs the "Phone calls" permission
-            val tm = ctx.getSystemService(TelecomManager::class.java)
-            if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
-                if (answer) tm.acceptRingingCall() else tm.endCall()
-            }
-        } catch (e: Exception) { Log.w(TAG, "telecom failed", e) }
+        if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                val tm = ctx.getSystemService(TelecomManager::class.java)
+                if (answer) { tm.acceptRingingCall(); return }
+                if (tm.endCall()) return
+            } catch (e: Exception) { Log.w(TAG, "telecom failed", e) }
+        }
+        try { pi?.send() } catch (e: Exception) { Log.w(TAG, "notification action failed", e) }
+    }
+
+    /** Tell the open Ultron screen a call is ringing (it stops talking and listening). */
+    private fun notifyApp(ctx: Context, state: String) {
+        try { ctx.sendBroadcast(Intent("com.yashraj.ultron.CALL_STATE").setPackage(ctx.packageName).putExtra("state", state)) } catch (_: Exception) { }
     }
 
     private fun stopListening() { try { stt?.destroy() } catch (_: Exception) { }; stt = null }

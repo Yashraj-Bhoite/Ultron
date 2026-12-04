@@ -87,6 +87,8 @@ class MainActivity : Activity() {
         if (saved != null) web.restoreState(saved) else web.loadUrl(HOME)
         askBasics()
         handle(intent)
+        val cf = android.content.IntentFilter("com.yashraj.ultron.CALL_STATE")
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, cf, RECEIVER_NOT_EXPORTED) else registerReceiver(callRx, cf)
         // Built-in Android voice: backup when the cloud voice can't play (offline, lock screen).
         tts = TextToSpeech(this) { st ->
             ttsReady = st == TextToSpeech.SUCCESS
@@ -113,7 +115,38 @@ class MainActivity : Activity() {
         if (wakeWanted() && hasMic() && WakeService.instance == null) WakeService.start(this)
     }
 
-    override fun onDestroy() { stt?.destroy(); stt = null; tts?.shutdown(); tts = null; super.onDestroy() }
+    private val callRx = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context?, i: Intent?) {
+            if (i?.getStringExtra("state") == "ringing") { stt?.cancel(); tts?.stop(); unmuteEarcons() }
+            js("window.__ultronCall && window.__ultronCall(${JSONObject.quote(i?.getStringExtra("state") ?: "")})")
+        }
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(callRx) } catch (_: Exception) { }
+        stt?.destroy(); stt = null; tts?.shutdown(); tts = null; unmuteEarcons(); super.onDestroy()
+    }
+
+    // Google's recognizer beeps every time it starts/stops; silence those system sounds while Ultron listens.
+    private var earconsMuted = false
+    private fun muteEarcons() {
+        if (earconsMuted) return
+        try {
+            val am = getSystemService(android.media.AudioManager::class.java)
+            am.adjustStreamVolume(android.media.AudioManager.STREAM_SYSTEM, android.media.AudioManager.ADJUST_MUTE, 0)
+            am.adjustStreamVolume(android.media.AudioManager.STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_MUTE, 0)
+            earconsMuted = true
+        } catch (_: Exception) { }
+    }
+    private fun unmuteEarcons() {
+        if (!earconsMuted) return
+        try {
+            val am = getSystemService(android.media.AudioManager::class.java)
+            am.adjustStreamVolume(android.media.AudioManager.STREAM_SYSTEM, android.media.AudioManager.ADJUST_UNMUTE, 0)
+            am.adjustStreamVolume(android.media.AudioManager.STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_UNMUTE, 0)
+        } catch (_: Exception) { }
+        earconsMuted = false
+    }
 
     @Deprecated("Back keeps Ultron running in the background")
     override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
@@ -162,7 +195,7 @@ class MainActivity : Activity() {
             "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             "permissions" -> { askBasics(); return }
-            "phone" -> { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS), 3); return }
+            "phone" -> { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS, Manifest.permission.ANSWER_PHONE_CALLS), 3); return }
             "notify" -> if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, android.content.ComponentName(this, NotifyService::class.java).flattenToString())
                 else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
@@ -201,6 +234,7 @@ class MainActivity : Activity() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { listenOffline(); return }
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         stt = r
+        muteEarcons()
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(p: Bundle?) { js("window.__ultronListening && window.__ultronListening(true)") }
             override fun onBeginningOfSpeech() {}
@@ -208,11 +242,13 @@ class MainActivity : Activity() {
             override fun onBufferReceived(b: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) {
+                main.postDelayed({ unmuteEarcons() }, 400)
                 // 5 client, 9 permissions, 11 server disconnected, 13 language unavailable: Google refused (often when locked)
                 if (error in setOf(5, 9, 11, 12, 13) && WakeService.instance != null) { js("window.__ultronLog && window.__ultronLog('google stt e$error → offline')"); listenOffline() }
                 else js("window.__ultronHeard('', true, 'e$error')")
             }
             override fun onResults(b: Bundle?) {
+                main.postDelayed({ unmuteEarcons() }, 400)
                 val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
                 js("window.__ultronHeard(${JSONObject.quote(text)}, true)")
             }
@@ -258,7 +294,10 @@ class MainActivity : Activity() {
         // While Ultron talks the wake word pauses; it resumes only when the page says the conversation is over (idle()).
         @JavascriptInterface fun speaking(on: Boolean) { if (on) WakeService.instance?.pauseWake() }
         /** The page calls this when a conversation is over: wake word listens again. */
-        @JavascriptInterface fun idle() { main.postDelayed({ WakeService.instance?.resumeWake() }, 400) }
+        @JavascriptInterface fun idle() {
+            main.post { unmuteEarcons() }
+            main.postDelayed({ WakeService.instance?.resumeWake() }, 400)
+        }
         @JavascriptInterface fun setWake(on: Boolean) {
             prefs.edit().putBoolean("wake", on).apply()
             main.post { if (on) { if (hasMic()) WakeService.start(this@MainActivity) else askBasics() } else WakeService.stop(this@MainActivity) }
@@ -355,7 +394,8 @@ class MainActivity : Activity() {
                 .put("phrases", org.json.JSONArray(WakeService.learned(this@MainActivity)))
                 .put("calls", prefs.getBoolean("calls", true))
                 .put("phone", checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
-                    checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
+                    checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED &&
+                    checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED)
                 .toString()
         }
     }

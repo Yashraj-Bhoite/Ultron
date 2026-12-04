@@ -583,7 +583,8 @@ async function ask(text) {
     if (out.confirm) showConfirm(out.confirm);
     if (awake()) touch();
     busy = false;
-    chime(out.error ? "error" : "done"); buzz(out.error ? 40 : 15);
+    if (out.error) chime("error"); // no chime on normal replies: Ultron's voice is the signal
+    buzz(out.error ? 40 : 10);
     $("caption").textContent = out.reply.slice(0, 160) + (out.reply.length > 160 ? "…" : "");
     nativeTurn = false;
     await say(out.reply);
@@ -895,6 +896,11 @@ if (NATIVE) {
     if (prefs.greet) say(lines[Math.floor(Math.random() * lines.length)]).then(go); else go();
   };
   window.__ultronStatus = () => renderNative();
+  // A phone call is ringing: Ultron stops talking/listening at once (the call announcement takes over).
+  window.__ultronCall = (state) => {
+    logEvent(`call: ${state}`);
+    if (state === "ringing") { stopSpeaking(); stopListening(); typing(false); if (awake()) sleepSession(true); }
+  };
 }
 
 function nativeStatus() { try { return JSON.parse(NATIVE.status()); } catch { return null; } }
