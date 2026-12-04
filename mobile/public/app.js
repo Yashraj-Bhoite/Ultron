@@ -930,11 +930,27 @@ const MODE_NOTE = {
   always: "Listens all the time, even locked in your pocket. Uses more battery and the phone may get warm.",
   off: "Wake word off. Tap the core or use the mic button to talk.",
 };
+function engineText(st) {
+  const w = String(st.wake || "off");
+  if (/listening/.test(w)) return [true, "Ready · listening for \"Ultron\""];
+  if (/resting/.test(w)) return [true, "Ready · resting (screen off)"];
+  if (/paused|command|ready/.test(w)) return [true, "Ready"];
+  if (/download/.test(w)) return [false, `Setting up · ${w.replace("downloading ", "")} downloaded`];
+  if (/unpacking|loading/.test(w)) return [false, "Setting up · almost done"];
+  if (/error/.test(w)) return [false, w.replace("error: ", "Problem: ")];
+  return [false, st.mic === false ? "Microphone not allowed" : "Not running"];
+}
 function renderWake() {
   if (!NATIVE) return;
   const s = nativeStatus() || {};
+  const [ok, txt] = engineText(s);
+  $("wakeEngine").classList.toggle("on", ok);
+  $("wakeEngineText").textContent = txt;
+  $("retryWake").hidden = ok || /Setting up/.test(txt);
   const mode = s.wakeMode || "smart";
-  $$("#wakeModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("retryWake").onclick = () => { NATIVE?.retryWake?.(); toast("Retrying setup…"); setTimeout(renderWake, 800); };
+setInterval(() => { if (NATIVE && !$("sheet").hidden && $$(".panel.on")[0]?.dataset.panel === "listen") renderWake(); }, 1500);
+$$("#wakeModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
   $("wakeModeNote").textContent = MODE_NOTE[mode] || "";
   const ph = s.phrases || [];
   $("wakeLearned").innerHTML = ph.length
@@ -945,14 +961,21 @@ function renderWake() {
 $$("#wakeModeSeg button").forEach((b) => (b.onclick = () => { NATIVE?.setWakeMode(b.dataset.mode); buzz(8); setTimeout(renderWake, 150); }));
 const COMMON = /^(the|a|an|and|on|i|you|yes|no|ok|okay|hello|hi|hey|what|is|it|to|of|in|that|this)$/;
 $("trainWake").onclick = async () => {
-  if (!NATIVE?.trainWake) return;
+  if (!NATIVE?.trainWake) { $("trainStatus").textContent = "Update the Ultron app first: ⚙ › Advanced › Install the new app update."; return; }
+  const st = nativeStatus() || {};
+  const [ready, txt] = engineText(st);
+  if (!ready) {
+    $("trainStatus").textContent = /Setting up/.test(txt) ? `The wake engine is still setting up (${txt.replace("Setting up · ", "")}). Keep Ultron open on Wi-Fi for a minute, then try again.` : `The wake engine isn't running (${txt}). Tap Retry setup above.`;
+    $("retryWake").hidden = /Setting up/.test(txt);
+    return;
+  }
   const btn = $("trainWake"); btn.disabled = true;
   let learnedNow = 0;
   for (let i = 1; i <= 3; i++) {
     $("trainStatus").textContent = `Say "Ultron" now… (${i}/3)`; chime("listen"); buzz(15);
     const heard = await new Promise((res) => {
       const to = setTimeout(() => { window.__ultronTrained = null; res(""); }, 12000);
-      window.__ultronTrained = (x) => { clearTimeout(to); window.__ultronTrained = null; res(String(x || "").toLowerCase().trim()); };
+      window.__ultronTrained = (x, why) => { clearTimeout(to); window.__ultronTrained = null; if (why) logEvent(`training: ${why}`); res(String(x || "").toLowerCase().trim()); };
       NATIVE.trainWake();
     });
     const words = heard.split(/\s+/).filter(Boolean);

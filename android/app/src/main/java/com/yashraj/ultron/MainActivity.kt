@@ -284,9 +284,18 @@ class MainActivity : Activity() {
         @JavascriptInterface fun trainWake() {
             val svc = WakeService.instance
             if (svc == null) { js("window.__ultronTrained && window.__ultronTrained('', 'not running')"); return }
+            if (!WakeService.modelReady(this@MainActivity)) { js("window.__ultronTrained && window.__ultronTrained('', 'not ready')"); return }
             svc.listenCommand(partial = { }, done = { t ->
                 js("window.__ultronTrained && window.__ultronTrained(${JSONObject.quote(if (t.startsWith("!")) "" else t)})")
             })
+        }
+        /** Retry the wake engine setup (or start the listener service if it isn't running). */
+        @JavascriptInterface fun retryWake() {
+            main.post {
+                prefs.edit().putBoolean("wake", true).apply()
+                val svc = WakeService.instance
+                if (svc != null) svc.retrySetup() else if (hasMic()) WakeService.start(this@MainActivity) else askBasics()
+            }
         }
         @JavascriptInterface fun wakePhrases(): String = org.json.JSONArray(WakeService.learned(this@MainActivity)).toString()
         @JavascriptInterface fun addWakePhrase(p: String) {

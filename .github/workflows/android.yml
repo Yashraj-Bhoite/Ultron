@@ -39,13 +39,21 @@ jobs:
       - name: Build signed APK
         working-directory: android
         run: gradle assembleRelease --no-daemon --stacktrace
+      - name: Host the offline wake-word model on Ultron's site (first time only)
+        run: |
+          f=mobile/public/models/vosk-model-small-en-in-0.4.zip
+          if [ ! -f "$f" ]; then
+            mkdir -p mobile/public/models
+            curl -fsSL --retry 3 -o "$f" https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip
+            ls -la "$f"
+          fi
       - name: Publish to the Ultron web app (download button)
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk mobile/public/ultron.apk
           echo "{\"version\": ${GITHUB_RUN_NUMBER}}" > mobile/public/app-version.json
           git config user.name "Ultron build"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add mobile/public/ultron.apk mobile/public/app-version.json
+          git add mobile/public/ultron.apk mobile/public/app-version.json mobile/public/models
           git commit -m "Ultron Android app build ${GITHUB_RUN_NUMBER}"
           git pull --rebase origin main
           git push origin HEAD:main

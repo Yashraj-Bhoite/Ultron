@@ -45,7 +45,11 @@ class WakeService : Service() {
         private const val ALERT_CHANNEL = "ultron_wake_alert"
         private const val NOTE_ID = 7
         private const val MODEL_NAME = "vosk-model-small-en-in-0.4"
-        private const val MODEL_URL = "https://alphacephei.com/vosk/models/$MODEL_NAME.zip"
+        private const val READY = ".ready"
+        private val MODEL_URLS = listOf(
+            "https://ultron-mobile-seven.vercel.app/models/$MODEL_NAME.zip", // Ultron's own site (fast)
+            "https://alphacephei.com/vosk/models/$MODEL_NAME.zip",            // original source
+        )
 
         // How "Ultron" is usually heard by the small model (it isn't a dictionary word).
         private val DEFAULT_PHRASES = listOf("ultra on", "ultra", "alter on", "electron", "all tron", "ultra one", "hey ultra")
@@ -82,7 +86,7 @@ class WakeService : Service() {
             ctx.stopService(Intent(ctx, WakeService::class.java))
         }
 
-        fun modelReady(ctx: Context) = File(File(ctx.filesDir, MODEL_NAME), "am").exists()
+        fun modelReady(ctx: Context) = File(File(ctx.filesDir, MODEL_NAME), READY).exists()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -163,23 +167,44 @@ class WakeService : Service() {
     // ---- model ----------------------------------------------------------------------
 
     private fun prepare() {
-        try {
-            val dir = File(filesDir, MODEL_NAME)
-            if (!File(dir, "am").exists()) download()
-            state = "loading"; update("Loading wake word…")
-            model = Model(dir.absolutePath)
-            main.post { evaluate() }
-        } catch (e: Exception) {
-            Log.e(TAG, "model failed", e)
-            state = "error: ${e.message?.take(80)}"
-            update("Wake word unavailable — open Ultron to retry")
+        val dir = File(filesDir, MODEL_NAME)
+        for (attempt in 1..2) {
+            try {
+                if (!File(dir, READY).exists()) { dir.deleteRecursively(); download() }
+                state = "loading"; update("Loading wake word…")
+                model = Model(dir.absolutePath)
+                state = "ready"
+                main.post { evaluate() }
+                return
+            } catch (e: Exception) {
+                Log.e(TAG, "model attempt $attempt failed", e)
+                dir.deleteRecursively() // half-finished or damaged: start clean next time
+                state = "error: ${e.message?.take(70) ?: e.javaClass.simpleName}"
+            }
         }
+        update("Wake word setup failed — open Ultron › Listening › Retry")
     }
 
+    /** Download the offline voice model: Ultron's own site first (fast CDN), the original server as backup. */
     private fun download() {
         val zip = File(cacheDir, "$MODEL_NAME.zip")
-        val conn = URL(MODEL_URL).openConnection() as HttpURLConnection
+        var lastErr: Exception? = null
+        for (url in MODEL_URLS) {
+            try {
+                fetch(url, zip)
+                unzip(zip)
+                File(File(filesDir, MODEL_NAME), READY).writeText(url)
+                zip.delete()
+                return
+            } catch (e: Exception) { Log.w(TAG, "download from $url failed", e); lastErr = e; zip.delete() }
+        }
+        throw lastErr ?: IllegalStateException("download failed")
+    }
+
+    private fun fetch(url: String, zip: File) {
+        val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 20000; conn.readTimeout = 30000
+        if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
         val total = conn.contentLengthLong.coerceAtLeast(1)
         var got = 0L; var lastPct = -1
         conn.inputStream.use { input ->
@@ -195,6 +220,10 @@ class WakeService : Service() {
                 }
             }
         }
+        if (got < 10_000_000) throw IllegalStateException("download incomplete ($got bytes)")
+    }
+
+    private fun unzip(zip: File) {
         state = "unpacking"; update("Unpacking wake word…")
         val root = filesDir.canonicalPath
         ZipInputStream(zip.inputStream().buffered()).use { z ->
@@ -205,7 +234,13 @@ class WakeService : Service() {
                 if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { z.copyTo(it) } }
             }
         }
-        zip.delete()
+        if (!File(File(filesDir, MODEL_NAME), "am").exists()) throw IllegalStateException("model files missing after unpack")
+    }
+
+    /** Called from the app's Retry button. */
+    fun retrySetup() {
+        if (model != null) { main.post { evaluate() }; return }
+        thread(name = "ultron-wake-retry") { prepare() }
     }
 
     // ---- listening ------------------------------------------------------------------
