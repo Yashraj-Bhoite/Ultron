@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
@@ -69,6 +70,10 @@ class WakeService : Service(), RecognitionListener {
     private var model: Model? = null
     private var speech: SpeechService? = null
     private var lastWake = 0L
+    // Keeps the CPU running the wake-word listener while the screen is off (hours on the lock screen).
+    private val cpu: PowerManager.WakeLock by lazy {
+        getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Ultron:wakeword").apply { setReferenceCounted(false) }
+    }
     private val autoResume = Runnable { resumeWake() }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -98,6 +103,7 @@ class WakeService : Service(), RecognitionListener {
         main.removeCallbacks(autoResume)
         speech?.stop(); speech?.shutdown(); speech = null
         model?.close(); model = null
+        try { if (cpu.isHeld) cpu.release() } catch (_: Exception) { }
         state = "off"; instance = null
         super.onDestroy()
     }
@@ -158,6 +164,7 @@ class WakeService : Service(), RecognitionListener {
         try {
             val rec = Recognizer(m, 16000f, GRAMMAR)
             speech = SpeechService(rec, 16000f).also { it.startListening(this) }
+            try { if (!cpu.isHeld) cpu.acquire() } catch (_: Exception) { }
             state = "listening"; update("Say \"Ultron\" anytime")
         } catch (e: Exception) {
             Log.e(TAG, "listen failed", e); state = "error: microphone busy"; update("Microphone busy — will retry")

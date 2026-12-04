@@ -249,6 +249,38 @@ if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged
 
 let speaking = false, cloudSrc = null, cloudOsc = null, cloudFail = 0;
 
+// ---- instant voice: greetings are pre-made in Ultron's voice and kept on the phone ----
+const VOICE_CACHE = "ultron-voice-v1";
+function greetLines() {
+  const t = prefs.title || "Sir";
+  return [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`];
+}
+const voiceKey = (text) => `/__voice/${prefs.tVoice}/${prefs.depth}/${prefs.tRate}/${encodeURIComponent(text)}`;
+function ttsRequest(text) {
+  return fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-ultron-key": store.pw },
+    body: JSON.stringify({ text, voice: prefs.tVoice, pitch: Number(prefs.depth), rate: Number(prefs.tRate) }),
+  });
+}
+async function prefetchVoice() {
+  if (!prefs.cloudVoice || !store.pw || !("caches" in window) || !navigator.onLine) return;
+  try {
+    const c = await caches.open(VOICE_CACHE);
+    for (const line of greetLines()) {
+      if (await c.match(voiceKey(line))) continue;
+      const r = await ttsRequest(line);
+      if (r.ok) await c.put(voiceKey(line), r);
+    }
+  } catch { /* try again next time */ }
+}
+// Wake the servers while the user is still talking (they nap after a while unused).
+function warmUp() {
+  if (!store.pw || !navigator.onLine) return;
+  fetch("/api/status", { headers: { "x-ultron-key": store.pw } }).catch(() => {});
+  if (prefs.cloudVoice) fetch("/api/tts").catch(() => {});
+}
+
 function audioCtx() {
   actx ||= new (window.AudioContext || window.webkitAudioContext)();
   if (actx.state === "suspended") actx.resume().catch(() => {});
@@ -264,11 +296,9 @@ function cleanSpeech(text) {
 // The laptop's Ultron voice (Microsoft neural voice from /api/tts) + the same metallic effect,
 // built from Web Audio nodes: hollow comb ring, a slightly late second voice, low-end weight, faint ring-mod buzz.
 async function sayCloud(text) {
-  const r = await fetch("/api/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-ultron-key": store.pw },
-    body: JSON.stringify({ text, voice: prefs.tVoice, pitch: Number(prefs.depth), rate: Number(prefs.tRate) }),
-  });
+  let r = null;
+  try { r = "caches" in window ? await (await caches.open(VOICE_CACHE)).match(voiceKey(text)) : null; } catch { r = null; }
+  if (!r) r = await ttsRequest(text);
   if (!r.ok) throw new Error(`voice ${r.status}`);
   const ctx = audioCtx();
   const buf = await ctx.decodeAudioData(await r.arrayBuffer());
@@ -520,11 +550,8 @@ function heard(text, continuous) {
     wakeSession();
     chime("wake"); buzz(20);
     if (rest.length > 1) return ask(rest);
-    if (prefs.greet) {
-      const t = prefs.title || "Sir";
-      const lines = [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`, "Online and ready."];
-      return say(lines[Math.floor(Math.random() * lines.length)]);
-    }
+    warmUp();
+    if (prefs.greet) { const lines = greetLines(); return say(lines[Math.floor(Math.random() * lines.length)]); }
     return setState("listening", "LISTENING", "Listening… go ahead");
   }
   if (awake()) return ask(text);
@@ -560,7 +587,7 @@ function tapTalk() {
   if (speaking) { stopSpeaking(); return; }
   if (busy) return;
   stopListening(); chime("listen"); buzz(10);
-  wakeSession();
+  wakeSession(); warmUp();
   setTimeout(() => listen(false), 120);
 }
 $("micBtn").onclick = tapTalk;
@@ -605,6 +632,7 @@ $$("[data-pref]").forEach((el) => {
   el.addEventListener(el.type === "range" || el.tagName === "INPUT" && el.type !== "checkbox" ? "input" : "change", () => {
     prefs[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     savePrefs(); applyTheme(); syncLabels(); updateHF();
+    if (["tVoice", "depth", "tRate", "title", "cloudVoice"].includes(k)) { clearTimeout(prefetchVoice.t); prefetchVoice.t = setTimeout(prefetchVoice, 2500); }
   });
 });
 $$("[data-seg]").forEach((seg) => {
@@ -720,8 +748,8 @@ if (NATIVE) {
     if (speaking) stopSpeaking();
     chime("wake"); buzz(20);
     wakeSession();
-    const t = prefs.title || "Sir";
-    const lines = [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`];
+    warmUp();
+    const lines = greetLines();
     const go = () => listen(false);
     if (prefs.greet) say(lines[Math.floor(Math.random() * lines.length)]).then(go); else go();
   };
@@ -762,7 +790,9 @@ if (new URLSearchParams(location.search).has("google")) toast("Google connected 
 if (new URLSearchParams(location.search).has("instagram")) toast("Instagram connected ✓");
 if (/[?&](google|instagram)=/.test(location.search)) history.replaceState(null, "", location.pathname + (NATIVE ? "?app=android" : ""));
 if (prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
-if ("serviceWorker" in navigator && !NATIVE) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+setTimeout(prefetchVoice, 3000);
+addEventListener("online", () => prefetchVoice());
 if (NATIVE) {
   NATIVE.ready(); NATIVE.setWake(Boolean(prefs.bgWake)); renderNative();
   $("assistBtn").onclick = () => NATIVE.setup("assistant");

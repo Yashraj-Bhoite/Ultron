@@ -44,6 +44,10 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self) -> None:  # warm-up ping from the app when Ultron wakes
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self) -> None:
         pw = os.environ.get("APP_PASSWORD", "").strip()
         if len(pw) < 8 or not _same(self.headers.get("x-ultron-key", ""), pw):

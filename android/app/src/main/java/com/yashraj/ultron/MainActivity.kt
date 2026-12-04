@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.app.KeyguardManager
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -68,6 +69,7 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false // Ultron can speak without a tap first
+            cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString UltronApp/${BuildConfigCompat.version(this@MainActivity)}"
         }
         web.addJavascriptInterface(Bridge(), "UltronNative")
@@ -119,8 +121,17 @@ class MainActivity : Activity() {
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
     }
 
+    @SuppressLint("BatteryLife")
+    private fun askBatteryOnce() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isIgnoringBatteryOptimizations(packageName) == true || prefs.getBoolean("askedBattery", false)) return
+        prefs.edit().putBoolean("askedBattery", true).apply()
+        try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) } catch (_: Exception) { }
+    }
+
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
+        if (code == 1 && hasMic()) askBatteryOnce()
         if (wakeWanted() && hasMic()) WakeService.start(this)
         js("window.__ultronStatus && window.__ultronStatus()")
     }
@@ -225,7 +236,14 @@ class MainActivity : Activity() {
         @JavascriptInterface fun notifications(minutes: Int): String = if (NotifyService.enabled(this@MainActivity)) NotifyService.recent(minutes) else "null"
         /** Keep the screen on while a conversation is active (so it doesn't lock mid-answer). */
         @JavascriptInterface fun keepOn(on: Boolean) {
-            main.post { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            main.post {
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    // Conversation over on a locked phone: go back to the lock screen.
+                    if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) moveTaskToBack(true)
+                }
+            }
         }
         /** Installed apps (names only) — lets Ultron know what "open X" can mean. */
         @JavascriptInterface fun apps(): String = onMain { PhoneActions.appsJson(this@MainActivity) } ?: "[]"
