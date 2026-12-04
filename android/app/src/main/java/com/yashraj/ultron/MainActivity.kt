@@ -195,6 +195,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun setup(what: String) { main.post { openSetup(what) } }
         /** Recent phone notifications (WhatsApp, Instagram, YouTube…) — only read when you ask Ultron about them. */
         @JavascriptInterface fun notifications(minutes: Int): String = if (NotifyService.enabled(this@MainActivity)) NotifyService.recent(minutes) else "null"
+        @JavascriptInterface fun setCalls(on: Boolean) { prefs.edit().putBoolean("calls", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
             return JSONObject()
@@ -207,6 +208,7 @@ class MainActivity : Activity() {
                 .put("wake", WakeService.state)
                 .put("model", WakeService.modelReady(this@MainActivity))
                 .put("notify", NotifyService.enabled(this@MainActivity))
+                .put("calls", prefs.getBoolean("calls", true))
                 .toString()
         }
     }

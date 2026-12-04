@@ -52,12 +52,14 @@ class NotifyService : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
+        CallAssistant.init(this)
         try { activeNotifications?.forEach { onNotificationPosted(it) } } catch (_: Exception) { }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val n = sbn.notification ?: return
         if (sbn.packageName == packageName) return
+        if (CallAssistant.onPosted(this, sbn.packageName, sbn.key, n)) return // incoming call: announce + voice answer
         if (sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (n.category in setOf(Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SERVICE, Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SYSTEM)) return
         val x: Bundle = n.extras ?: return
@@ -65,6 +67,10 @@ class NotifyService : NotificationListenerService() {
         val text = messages(x) ?: (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         if (title.isBlank() && text.isBlank()) return
         add(Item(sbn.key, sbn.packageName, label(sbn.packageName), title.take(120), text.take(600), sbn.postTime))
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        CallAssistant.onRemoved(this, sbn.key)
     }
 
     /** WhatsApp / Messages style: "Rahul: running late | Mom: call me" */

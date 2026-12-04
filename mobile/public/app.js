@@ -685,9 +685,10 @@ function renderNative() {
     row(s.notifications, "Notifications", "", "permissions") +
     row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
-    row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube", "notify") +
+    row(s.notify, "Read notifications", "WhatsApp, Instagram, YouTube, calls", "notify") +
     row(/listening|paused/.test(s.wake), "Wake word", s.wake, "permissions");
   $$("[data-setup]", card).forEach((b) => (b.onclick = () => NATIVE.setup(b.dataset.setup)));
+  const ct = $("callsToggle"); if (ct) { ct.checked = s.calls !== false; ct.onchange = () => NATIVE.setCalls(ct.checked); }
 }
 async function checkUpdate() {
   try {
