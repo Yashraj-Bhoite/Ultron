@@ -1,8 +1,7 @@
 // Camera vision: a photo from the phone + a question -> Gemini describes / reads / translates it.
-import { authorized, send, body, clip } from "../lib/util.js";
-import { generate } from "../lib/gemini.js";
+import { authorized, send, body, clip } from "../util.js";
+import { generate } from "../gemini.js";
 
-export const config = { maxDuration: 60 };
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });

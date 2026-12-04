@@ -1,6 +1,6 @@
 // Live translator: one spoken line -> the other language (natural, spoken style).
-import { authorized, send, body, clip } from "../lib/util.js";
-import { generate } from "../lib/gemini.js";
+import { authorized, send, body, clip } from "../util.js";
+import { generate } from "../gemini.js";
 
 const NAMES = { en: "English", hi: "Hindi", mr: "Marathi", gu: "Gujarati", ta: "Tamil", te: "Telugu", kn: "Kannada", ml: "Malayalam",
   bn: "Bengali", ur: "Urdu", es: "Spanish", fr: "French", de: "German", ar: "Arabic", ja: "Japanese", zh: "Chinese" };

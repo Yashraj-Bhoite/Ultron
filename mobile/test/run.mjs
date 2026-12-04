@@ -168,11 +168,11 @@ script = [call({ name: "translator", args: { from: "mr", to: "en" } }), text("Go
 r = await run(chat, { message: "translate marathi to english" });
 assert.deepEqual(r.body.actions[0].translate, { a: "mr", b: "en" });
 
-const vision = (await import("../api/vision.js")).default;
+const vision = (await import("../lib/routes/vision.js")).default;
 script = [text("Total is 1,240 rupees, due 10 December.")];
 r = await run(vision, { image: "x".repeat(2000), question: "total?" });
 assert.match(r.body.reply, /1,240/);
-const translate = (await import("../api/translate.js")).default;
+const translate = (await import("../lib/routes/translate.js")).default;
 script = [text('{"to":"en","text":"Where is the station?"}')];
 r = await run(translate, { text: "station kuthe aahe", from: "mr", to: "en" });
 assert.deepEqual(r.body, { text: "Where is the station?", to: "en" });

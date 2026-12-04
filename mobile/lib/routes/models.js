@@ -1,8 +1,7 @@
 // Diagnostics: which Gemini models Ultron would use for each brain, and how fast each answers.
-import { authorized, send, env, fetchJson } from "../lib/util.js";
-import { models } from "../lib/gemini.js";
+import { authorized, send, env, fetchJson } from "../util.js";
+import { models } from "../gemini.js";
 
-export const config = { maxDuration: 60 };
 
 export default async function handler(req, res) {
   if (!authorized(req, res)) return;
