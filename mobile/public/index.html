@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#05070d">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#03050a">
+  <meta name="color-scheme" content="dark">
   <title>Ultron</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
@@ -11,47 +12,198 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header>
-    <div class="brand">ULTRON</div>
-    <div id="state" class="state">offline</div>
-    <button id="openSettings" class="icon" aria-label="Settings">⚙</button>
+  <div class="bg" aria-hidden="true"><div class="grid"></div><div class="aurora"></div><div class="vignette"></div></div>
+
+  <header class="top">
+    <div class="brand"><span class="glyph"></span><span class="word">ULTRON</span></div>
+    <button id="statusPill" class="pill" aria-label="Connection status"><i></i><span id="statusText">Connecting</span></button>
+    <button id="openSettings" class="icon-btn" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+    </button>
   </header>
 
-  <main>
-    <button id="orb" class="orb" aria-label="Tap to talk"><span></span></button>
-    <p id="hint" class="hint">Tap the orb and speak</p>
-    <section id="log" class="log" aria-live="polite"></section>
-  </main>
+  <section class="hero">
+    <div class="hud-row">
+      <div class="hud"><small>TIME</small><b id="clock">--:--</b></div>
+      <div class="hud"><small id="dateLabel">TODAY</small><b id="date">—</b></div>
+      <div class="hud"><small>BRAIN</small><b id="brainLabel">AUTO</b></div>
+    </div>
+    <div class="reactor">
+      <canvas id="reactor" aria-hidden="true"></canvas>
+      <button id="core" class="core-hit" aria-label="Talk to Ultron"></button>
+    </div>
+    <div class="state"><span id="stateDot"></span><span id="stateLabel">STANDBY</span></div>
+    <p id="caption" class="caption">Tap the core or say "Ultron"</p>
+  </section>
+
+  <nav class="chips" id="chips" aria-label="Quick actions">
+    <button data-say="Brief me: any important unread emails and what's on my calendar today?"><span>☀</span>Daily brief</button>
+    <button data-say="Show my unread emails"><span>✉</span>Unread mail</button>
+    <button data-say="What's on my calendar today?"><span>◷</span>Today</button>
+    <button data-say="Play some focus music on YouTube"><span>▶</span>Focus music</button>
+    <button data-say="How are my latest Instagram posts doing?"><span>◎</span>Instagram</button>
+    <button data-say="What do you remember about me?"><span>◈</span>Memory</button>
+  </nav>
+
+  <section id="feed" class="feed" aria-live="polite"></section>
 
   <div id="confirm" class="confirm" hidden>
+    <div class="confirm-head"><span class="warn">⚠</span> AUTHORISATION REQUIRED</div>
     <p id="confirmText"></p>
-    <div class="row">
-      <button id="confirmYes" class="yes">Confirm</button>
-      <button id="confirmNo" class="no">Cancel</button>
+    <div class="confirm-actions">
+      <button id="confirmNo" class="btn ghost">Cancel</button>
+      <button id="confirmYes" class="btn primary">Approve</button>
     </div>
   </div>
 
-  <footer>
-    <button id="handsFree" class="chip" aria-pressed="false">Hands-free: off</button>
-    <form id="form">
-      <input id="input" autocomplete="off" placeholder="Type or speak to Ultron…">
-      <button class="send" aria-label="Send">➤</button>
+  <footer class="dock">
+    <form id="form" class="composer" hidden>
+      <input id="input" autocomplete="off" enterkeyhint="send" placeholder="Message Ultron…">
+      <button class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-2.5-6.5Z"/></svg></button>
     </form>
+    <div class="dock-row">
+      <button id="kbBtn" class="dock-btn" aria-label="Type instead">
+        <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"/></svg>
+      </button>
+      <button id="micBtn" class="mic" aria-label="Speak">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+      </button>
+      <button id="hfBtn" class="dock-btn" aria-pressed="false" aria-label="Hands-free">
+        <svg viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 8v8M19 11v2"/></svg>
+      </button>
+    </div>
+    <div class="dock-hint"><span id="hfHint">Hands-free off</span></div>
   </footer>
 
-  <dialog id="settings">
-    <h2>Settings</h2>
-    <label>App password
-      <input id="pw" type="password" autocomplete="current-password" placeholder="Same as APP_PASSWORD in Vercel">
-    </label>
-    <button id="savePw">Save &amp; check</button>
-    <div id="status" class="status"></div>
-    <button id="connectGoogle">Connect Google (Gmail, Calendar, YouTube)</button>
-    <label class="inline"><input id="speak" type="checkbox" checked> Speak replies</label>
-    <button id="clearChat" class="ghost">Clear conversation</button>
-    <button id="closeSettings" class="ghost">Close</button>
-  </dialog>
+  <!-- Settings -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Settings">
+      <div class="sheet-head">
+        <div><small>ULTRON</small><h2>Control Center</h2></div>
+        <button id="closeSettings" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="general" class="on">General</button>
+        <button role="tab" data-tab="voice">Voice</button>
+        <button role="tab" data-tab="listen">Listening</button>
+        <button role="tab" data-tab="assistant">Assistant</button>
+        <button role="tab" data-tab="links">Connections</button>
+        <button role="tab" data-tab="memory">Memory</button>
+        <button role="tab" data-tab="advanced">Advanced</button>
+      </div>
+      <div class="sheet-body">
 
+        <section data-panel="general" class="panel on">
+          <div class="card">
+            <h3>Access</h3>
+            <label class="field"><span>App password</span>
+              <div class="inline"><input id="pw" type="password" autocomplete="current-password" placeholder="APP_PASSWORD from Vercel"><button id="savePw" class="btn primary sm">Unlock</button></div>
+            </label>
+          </div>
+          <div class="card">
+            <h3>Appearance</h3>
+            <div class="field"><span>Accent</span><div class="swatches" id="swatches"></div></div>
+            <label class="toggle"><span>Quick actions<small>Shortcut chips under the core</small></span><input type="checkbox" data-pref="chips"><i></i></label>
+            <label class="toggle"><span>Reduced motion<small>Calmer animation, saves battery</small></span><input type="checkbox" data-pref="calm"><i></i></label>
+          </div>
+          <div class="card">
+            <h3>Feel</h3>
+            <label class="field"><span>How Ultron addresses you</span><input data-pref="title" maxlength="20" placeholder="Sir"></label>
+            <label class="toggle"><span>Haptics<small>Vibrate on wake and replies</small></span><input type="checkbox" data-pref="haptics"><i></i></label>
+            <label class="toggle"><span>Interface sounds<small>Soft chimes for listen / done</small></span><input type="checkbox" data-pref="sounds"><i></i></label>
+          </div>
+        </section>
+
+        <section data-panel="voice" class="panel">
+          <div class="card">
+            <h3>Speech output</h3>
+            <label class="toggle"><span>Speak replies</span><input type="checkbox" data-pref="speak"><i></i></label>
+            <label class="field"><span>Voice</span><select id="voiceSel"></select></label>
+            <label class="field"><span>Speed <em id="rateVal"></em></span><input type="range" min="0.7" max="1.5" step="0.05" data-pref="rate"></label>
+            <label class="field"><span>Pitch <em id="pitchVal"></em></span><input type="range" min="0.6" max="1.4" step="0.05" data-pref="pitch"></label>
+            <button id="testVoice" class="btn ghost wide">▶ Test voice</button>
+          </div>
+          <div class="card">
+            <h3>Speech input</h3>
+            <label class="field"><span>Recognition language</span>
+              <select data-pref="recLang"><option value="en-IN">English (India)</option><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="hi-IN">Hindi</option></select>
+            </label>
+            <label class="toggle"><span>Send when I stop talking<small>Off: review the text before sending</small></span><input type="checkbox" data-pref="autoSend"><i></i></label>
+          </div>
+        </section>
+
+        <section data-panel="listen" class="panel">
+          <div class="card">
+            <h3>Wake word</h3>
+            <label class="field"><span>Wake words <small>comma separated</small></span><input data-pref="wake" placeholder="ultron, hey ultron"></label>
+            <label class="field"><span>Stay awake after a reply <em id="followVal"></em></span><input type="range" min="10" max="90" step="5" data-pref="follow"></label>
+            <label class="toggle"><span>Start hands-free on open</span><input type="checkbox" data-pref="autoHF"><i></i></label>
+            <label class="toggle"><span>Greeting when woken<small>"Yes sir?" before listening</small></span><input type="checkbox" data-pref="greet"><i></i></label>
+          </div>
+          <div class="card">
+            <h3>Safety</h3>
+            <label class="toggle"><span>Approve by voice<small>Say "yes" / "approve" to confirm sends, posts, deletes</small></span><input type="checkbox" data-pref="voiceConfirm"><i></i></label>
+            <p class="note">Sending email, deleting email and posting on Instagram or Facebook always need your approval.</p>
+          </div>
+        </section>
+
+        <section data-panel="assistant" class="panel">
+          <div class="card">
+            <h3>Reply style</h3>
+            <div class="seg" data-seg="style"><button data-v="concise">Concise</button><button data-v="balanced">Balanced</button><button data-v="detailed">Detailed</button></div>
+            <h3>Language</h3>
+            <div class="seg" data-seg="lang"><button data-v="english">English</button><button data-v="hinglish">Hinglish</button><button data-v="hindi">हिंदी</button></div>
+            <h3>Brain</h3>
+            <div class="seg" data-seg="brain"><button data-v="auto">Auto</button><button data-v="fast">Fast</button><button data-v="smart">Smart</button></div>
+            <p class="note">Fast answers quickest; Smart thinks harder. All run on the free Gemini tier.</p>
+          </div>
+          <div class="card">
+            <h3>Conversation</h3>
+            <label class="field"><span>Context remembered <em id="ctxVal"></em></span><input type="range" min="2" max="20" step="2" data-pref="context"></label>
+            <button id="clearChat" class="btn ghost wide">Clear conversation</button>
+          </div>
+        </section>
+
+        <section data-panel="links" class="panel">
+          <div class="card">
+            <h3>Connected services</h3>
+            <div id="links" class="links"></div>
+            <button id="connectGoogle" class="btn primary wide">Connect Google · Gmail, Calendar, YouTube</button>
+            <button id="refreshStatus" class="btn ghost wide">Refresh status</button>
+            <p class="note">Instagram, Facebook and Telegram are switched on from Vercel settings (see MOBILE_SETUP.md).</p>
+          </div>
+        </section>
+
+        <section data-panel="memory" class="panel">
+          <div class="card">
+            <h3>Teach Ultron</h3>
+            <div class="inline"><input id="memText" maxlength="400" placeholder="e.g. Always call my mom 'Aai'"><button id="memAdd" class="btn primary sm">Save</button></div>
+            <div class="seg small" data-seg="memKind"><button data-v="rule">Rule</button><button data-v="note">Note</button></div>
+          </div>
+          <div class="card">
+            <h3>Shared memory <small id="memCount"></small></h3>
+            <div id="memList" class="mem-list"><p class="note">Loading…</p></div>
+          </div>
+        </section>
+
+        <section data-panel="advanced" class="panel">
+          <div class="card">
+            <h3>Diagnostics</h3>
+            <div class="diag" id="diag"></div>
+          </div>
+          <div class="card">
+            <h3>Maintenance</h3>
+            <button id="installBtn" class="btn ghost wide" hidden>Install Ultron on this phone</button>
+            <button id="resetPrefs" class="btn ghost wide">Reset all settings</button>
+            <button id="forgetDevice" class="btn danger wide">Sign out of this phone</button>
+            <p class="note">Ultron Mobile · v2.0 · keys stay in Vercel, never on the phone.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

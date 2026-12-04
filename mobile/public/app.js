@@ -1,47 +1,204 @@
-// Ultron Mobile front end: tap-to-talk, hands-free wake word "Ultron" (30 s follow-up),
-// spoken replies, and Confirm/Cancel for anything that sends, posts or deletes.
+// Ultron Mobile v2: animated reactor, hands-free wake word, spoken replies, approvals,
+// and a Control Center (settings) whose choices shape both the app and Ultron's brain.
 const $ = (id) => document.getElementById(id);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+// ---------------- settings ----------------
+const DEFAULTS = {
+  accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
+  speak: true, voice: "", rate: 1.05, pitch: 1, recLang: "en-IN", autoSend: true,
+  wake: "ultron, hey ultron", follow: 30, autoHF: false, greet: true, voiceConfirm: true,
+  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule",
+};
+const ACCENTS = {
+  cyan: ["0 224 255", "122 92 255", "Arc"], red: ["255 45 85", "255 140 40", "Ultron"], violet: ["168 110 255", "60 140 255", "Nebula"],
+  gold: ["255 196 60", "255 110 60", "Stark"], green: ["40 255 170", "0 190 255", "Matrix"],
+};
+const prefs = (() => {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("ultron_prefs") || "{}") }; } catch { return { ...DEFAULTS }; }
+})();
+const savePrefs = () => localStorage.setItem("ultron_prefs", JSON.stringify(prefs));
 const store = {
   get pw() { return localStorage.getItem("ultron_pw") || ""; },
   set pw(v) { localStorage.setItem("ultron_pw", v); },
   get history() { try { return JSON.parse(localStorage.getItem("ultron_history") || "[]"); } catch { return []; } },
-  set history(v) { localStorage.setItem("ultron_history", JSON.stringify(v.slice(-20))); },
-  get speak() { return localStorage.getItem("ultron_speak") !== "0"; },
-  set speak(v) { localStorage.setItem("ultron_speak", v ? "1" : "0"); },
+  set history(v) { localStorage.setItem("ultron_history", JSON.stringify(v.slice(-40))); },
 };
+const diag = { model: "—", ms: "—", tools: "—", google: "—", memory: "—" };
 
-const WAKE = /\b(hey\s+)?(ultron|ultra|altron|alteron|electron|ultran)\b[\s,.!?]*/i;
-const YES = /^(yes|yeah|yep|confirm|do it|go ahead|send it|post it|haan|ha|ok(ay)?)\b/i;
-const NO = /^(no|nope|cancel|stop|don'?t|nahi|mat)\b/i;
-const GREET = ["Yes sir?", "At your service, sir.", "I'm listening, sir.", "Go ahead, sir.", "Ready when you are."];
-const FOLLOW_MS = 30000;
-
-let busy = false, speaking = false, handsFree = false, awakeUntil = 0, pending = null, rec = null, recActive = false;
-
-// ---------- UI ----------
-function setOrb(mode) {
-  const orb = $("orb");
-  orb.className = "orb" + (mode ? ` ${mode}` : "") + (handsFree && Date.now() < awakeUntil && !mode ? " awake" : "");
+// ---------------- small helpers ----------------
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text; t.classList.add("on");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2400);
 }
-function hint(t) { $("hint").textContent = t; }
-function linkify(text) {
-  const esc = text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  return esc.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+function buzz(ms = 12) { if (prefs.haptics && navigator.vibrate) navigator.vibrate(ms); }
+let actx;
+function chime(kind) {
+  if (!prefs.sounds) return;
+  try {
+    actx ||= new (window.AudioContext || window.webkitAudioContext)();
+    const notes = { wake: [660, 990], listen: [880], done: [990, 660], error: [220, 180] }[kind] || [800];
+    notes.forEach((f, i) => {
+      const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + i * 0.09;
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.06, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      o.connect(g).connect(actx.destination); o.start(t); o.stop(t + 0.25);
+    });
+  } catch { /* audio not allowed yet */ }
 }
-function add(role, text, err = false) {
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const linkify = (s) => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+function wakeRe() {
+  const words = String(prefs.wake || "ultron").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean)
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"));
+  const sounds = ["ultra", "altron", "alteron", "electron", "ultran", "ultron"]; // common mishearings of "Ultron"
+  if (words.some((w) => w.includes("ultron"))) words.push(...sounds);
+  return new RegExp(`\\b(?:${[...new Set(words)].join("|")})\\b[\\s,.!?]*`, "i");
+}
+
+// ---------------- theme ----------------
+let accentRGB = [0, 224, 255], accent2RGB = [122, 92, 255];
+function applyTheme() {
+  const [a, b] = ACCENTS[prefs.accent] || ACCENTS.cyan;
+  document.documentElement.style.setProperty("--a", a);
+  document.documentElement.style.setProperty("--a2", b);
+  accentRGB = a.split(" ").map(Number); accent2RGB = b.split(" ").map(Number);
+  document.body.classList.toggle("calm", prefs.calm);
+  document.body.classList.toggle("no-chips", !prefs.chips);
+  $("brainLabel").textContent = prefs.brain.toUpperCase();
+}
+
+// ---------------- reactor (canvas) ----------------
+const R = { state: "idle", level: 0.15, pulse: 0, t: 0 };
+const cv = $("reactor"), cx = cv.getContext("2d");
+const NPTS = 340;
+const PTS = Array.from({ length: NPTS }, (_, i) => {
+  const y = 1 - (i / (NPTS - 1)) * 2, r = Math.sqrt(1 - y * y), th = Math.PI * (3 - Math.sqrt(5)) * i;
+  return [Math.cos(th) * r, y, Math.sin(th) * r, Math.random() * 6.28];
+});
+function setState(s, label, caption) {
+  R.state = s;
+  $("stateLabel").textContent = label;
+  if (caption !== undefined) { $("caption").textContent = caption; $("caption").classList.toggle("dim", s === "idle"); }
+  $("micBtn").classList.toggle("live", s === "listening");
+}
+function draw(now) {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx.clearRect(0, 0, w, h);
+  const calm = prefs.calm;
+  const dt = calm ? 0.4 : 1;
+  R.t += 0.016 * dt;
+  const target = { idle: 0.16 + 0.04 * Math.sin(R.t * 1.4), listening: 0.62 + Math.random() * 0.25, thinking: 0.48,
+    speaking: 0.4 + R.pulse * 0.5, awake: 0.3 + 0.06 * Math.sin(R.t * 3) }[R.state] ?? 0.2;
+  R.level += (target - R.level) * 0.08;
+  R.pulse *= 0.9;
+  const [r, g, b] = accentRGB, [r2, g2, b2] = accent2RGB;
+  const c = (a) => `rgba(${r},${g},${b},${a})`, c2 = (a) => `rgba(${r2},${g2},${b2},${a})`;
+  const X = w / 2, Y = h / 2, base = Math.min(w, h) * 0.26, L = R.level;
+
+  // halo
+  const halo = cx.createRadialGradient(X, Y, base * 0.2, X, Y, base * 2.1);
+  halo.addColorStop(0, c(0.28 + L * 0.25)); halo.addColorStop(0.45, c(0.07 + L * 0.06)); halo.addColorStop(1, c(0));
+  cx.fillStyle = halo; cx.fillRect(0, 0, w, h);
+
+  // rings
+  const spin = R.state === "thinking" ? 3 : 1;
+  const rings = [[1.42, 0.55, 3, 1.2], [1.62, -0.35, 5, 0.9], [1.82, 0.22, 2, 0.6]];
+  rings.forEach(([k, sp, segs, alpha], idx) => {
+    const rad = base * (k + L * 0.06);
+    const rot = R.t * sp * spin;
+    cx.lineWidth = idx === 0 ? 2 : 1.2;
+    for (let s = 0; s < segs; s++) {
+      const a0 = rot + (s * Math.PI * 2) / segs, a1 = a0 + (Math.PI * 2) / segs * 0.62;
+      cx.strokeStyle = idx === 1 ? c2(0.35 * alpha + L * 0.2) : c(0.35 * alpha + L * 0.3);
+      cx.shadowColor = c(0.8); cx.shadowBlur = 10;
+      cx.beginPath(); cx.arc(X, Y, rad, a0, a1); cx.stroke();
+    }
+  });
+  cx.shadowBlur = 0;
+  // tick ring
+  const ticks = 72, tr = base * 2.0;
+  for (let i = 0; i < ticks; i++) {
+    const a = (i / ticks) * Math.PI * 2 - R.t * 0.15;
+    const on = (i + Math.floor(R.t * 6)) % 9 === 0;
+    const len = on ? 7 : 3;
+    cx.strokeStyle = c(on ? 0.6 : 0.16); cx.lineWidth = 1;
+    cx.beginPath();
+    cx.moveTo(X + Math.cos(a) * tr, Y + Math.sin(a) * tr);
+    cx.lineTo(X + Math.cos(a) * (tr + len), Y + Math.sin(a) * (tr + len)); cx.stroke();
+  }
+
+  // particle sphere
+  const rotY = R.t * (0.35 + L * 0.9), rotX = 0.42 + Math.sin(R.t * 0.3) * 0.12;
+  const cy = Math.cos(rotY), sy = Math.sin(rotY), cxr = Math.cos(rotX), sxr = Math.sin(rotX);
+  for (const [px, py, pz, ph] of PTS) {
+    const wob = 1 + L * 0.22 * Math.sin(R.t * 4 + ph * 3) + (R.state === "speaking" ? R.pulse * 0.12 * Math.sin(ph * 7 + R.t * 9) : 0);
+    let x = px * cy + pz * sy, z = -px * sy + pz * cy;
+    let y = py * cxr - z * sxr; z = py * sxr + z * cxr;
+    const persp = 1 / (1.9 - z * 0.6);
+    const sx = X + x * base * wob * persp * 1.5, syy = Y + y * base * wob * persp * 1.5;
+    const depth = (z + 1) / 2;
+    cx.fillStyle = depth > 0.55 ? c(0.25 + depth * 0.75) : c2(0.12 + depth * 0.4);
+    const size = 0.6 + depth * 1.6 + L * 0.6;
+    cx.fillRect(sx - size / 2, syy - size / 2, size, size);
+  }
+  // core
+  const core = cx.createRadialGradient(X, Y, 0, X, Y, base * (0.55 + L * 0.2));
+  core.addColorStop(0, `rgba(255,255,255,${0.75 + L * 0.2})`); core.addColorStop(0.25, c(0.65)); core.addColorStop(1, c(0));
+  cx.fillStyle = core; cx.beginPath(); cx.arc(X, Y, base * (0.6 + L * 0.25), 0, Math.PI * 2); cx.fill();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ---------------- clock ----------------
+function tick() {
+  const d = new Date();
+  $("clock").textContent = d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+  $("date").textContent = d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+}
+tick(); setInterval(tick, 15000);
+
+// ---------------- feed ----------------
+function add(role, text, { err = false, meta = "", animate = false } = {}) {
+  document.body.classList.add("chatting");
   const div = document.createElement("div");
   div.className = `msg ${role}${err ? " err" : ""}`;
-  div.innerHTML = linkify(text);
-  $("log").appendChild(div);
-  $("log").scrollTop = $("log").scrollHeight;
+  $("feed").appendChild(div);
+  const finish = () => {
+    div.innerHTML = linkify(text) + (meta ? `<span class="meta">${esc(meta)}</span>` : "");
+    $("feed").scrollTop = $("feed").scrollHeight;
+  };
+  if (animate && !prefs.calm && text.length < 900) {
+    let i = 0;
+    const step = () => {
+      i = Math.min(text.length, i + Math.max(2, Math.round(text.length / 60)));
+      div.textContent = text.slice(0, i);
+      $("feed").scrollTop = $("feed").scrollHeight;
+      if (i < text.length) requestAnimationFrame(step); else finish();
+    };
+    step();
+  } else finish();
   return div;
 }
-function addOpenButton(url) {
+function typing(on) {
+  $("typing")?.remove();
+  if (!on) return;
+  const d = document.createElement("div");
+  d.id = "typing"; d.className = "msg model typing"; d.innerHTML = "<i></i><i></i><i></i>";
+  $("feed").appendChild(d); $("feed").scrollTop = $("feed").scrollHeight;
+}
+function addAction(url) {
   const b = document.createElement("button");
-  b.textContent = url.startsWith("tel:") ? `📞 Call ${url.slice(4)}` : url.includes("wa.me") ? "Open WhatsApp" : "▶ Open";
+  b.className = "action";
+  const label = url.startsWith("tel:") ? `<b>☎</b> Call ${esc(url.slice(4))}` : url.includes("wa.me") ? "<b>✆</b> Open WhatsApp"
+    : url.includes("youtube") ? "<b>▶</b> Play on YouTube" : `<b>↗</b> ${esc(new URL(url).hostname)}`;
+  b.innerHTML = label;
   b.onclick = () => openUrl(url, true);
-  $("log").appendChild(b);
-  $("log").scrollTop = $("log").scrollHeight;
+  $("feed").appendChild(b); $("feed").scrollTop = $("feed").scrollHeight;
 }
 function openUrl(url, fromTap = false) {
   if (url.startsWith("tel:")) { location.href = url; return true; }
@@ -50,31 +207,49 @@ function openUrl(url, fromTap = false) {
   return Boolean(w);
 }
 
-// ---------- speech out ----------
-let voice = null;
-function pickVoice() {
-  const vs = speechSynthesis.getVoices();
-  voice = vs.find((v) => /en-IN/i.test(v.lang) && /male|ravi|hemant/i.test(v.name)) || vs.find((v) => /en-GB/i.test(v.lang) && /male|daniel/i.test(v.name))
-    || vs.find((v) => /en-IN/i.test(v.lang)) || vs.find((v) => /^en/i.test(v.lang)) || null;
+// ---------------- speech out ----------------
+let voices = [];
+function loadVoices() {
+  voices = (speechSynthesis.getVoices() || []).filter((v) => /^(en|hi)/i.test(v.lang));
+  const sel = $("voiceSel");
+  sel.innerHTML = `<option value="">Auto (best Indian English)</option>` +
+    voices.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} · ${esc(v.lang)}</option>`).join("");
+  sel.value = prefs.voice;
 }
-if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function pickVoice() {
+  if (prefs.voice) { const v = voices.find((x) => x.voiceURI === prefs.voice); if (v) return v; }
+  const want = prefs.lang === "hindi" ? /hi-IN/i : /en-IN/i;
+  return voices.find((v) => want.test(v.lang) && /male|ravi|hemant|prabhat/i.test(v.name)) || voices.find((v) => want.test(v.lang))
+    || voices.find((v) => /en-GB/i.test(v.lang)) || voices[0] || null;
+}
+if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 
+let speaking = false;
 function say(text) {
   return new Promise((done) => {
-    if (!store.speak || !("speechSynthesis" in window) || !text) return done();
+    if (!prefs.speak || !("speechSynthesis" in window) || !text) return done();
     stopListening();
     speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text.replace(/https?:\/\/\S+/g, "").slice(0, 600));
-    if (voice) u.voice = voice;
-    u.rate = 1.05;
-    speaking = true; setOrb("speaking");
-    const end = () => { speaking = false; setOrb(); done(); resumeHandsFree(); };
+    const u = new SpeechSynthesisUtterance(text.replace(/https?:\/\/\S+/g, "").replace(/[*_#`]/g, "").slice(0, 900));
+    const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = Number(prefs.rate) || 1; u.pitch = Number(prefs.pitch) || 1;
+    speaking = true; setState("speaking", "SPEAKING");
+    u.onboundary = () => { R.pulse = 1; };
+    const end = () => {
+      speaking = false; idleState(); done(); resumeHandsFree();
+    };
     u.onend = end; u.onerror = end;
     speechSynthesis.speak(u);
+    const pump = setInterval(() => { if (!speaking) clearInterval(pump); else R.pulse = Math.max(R.pulse, 0.35 + Math.random() * 0.5); }, 120);
   });
 }
+function idleState() {
+  if (handsFree && Date.now() < awakeUntil) setState("awake", "AWAKE", "Listening… go ahead");
+  else if (handsFree) setState("idle", "STANDBY", `Say "${(prefs.wake.split(",")[0] || "Ultron").trim()}" to wake me`);
+  else setState("idle", "STANDBY", "Tap the core or say \"Ultron\"");
+}
 
-// ---------- server ----------
+// ---------------- server ----------------
 async function api(path, payload) {
   const r = await fetch(path, {
     method: payload ? "POST" : "GET",
@@ -82,34 +257,46 @@ async function api(path, payload) {
     body: payload ? JSON.stringify(payload) : undefined,
   });
   const data = await r.json().catch(() => ({ error: `Server error ${r.status}` }));
-  if (r.status === 401 || r.status === 500) throw new Error(data.error || "Not allowed");
+  if (r.status === 401) throw Object.assign(new Error("Wrong app password — open Control Center › General."), { auth: true });
+  if (!r.ok && data.error) throw new Error(data.error);
   return data;
 }
+
+const YES = /^(yes|yeah|yep|approve|approved|confirm|do it|go ahead|send it|post it|haan|ha|ok(ay)?)\b/i;
+const NO = /^(no|nope|cancel|stop|don'?t|deny|nahi|mat)\b/i;
+let busy = false, pending = null;
 
 async function ask(text) {
   text = text.trim();
   if (!text || busy) return;
-  if (!store.pw) { $("settings").showModal(); return; }
-  if (pending && YES.test(text)) return decide(true);
+  if (!store.pw) { openSettings("general"); toast("Enter your app password first"); return; }
+  if (pending && prefs.voiceConfirm && YES.test(text)) return decide(true);
   if (pending && NO.test(text)) return decide(false);
   if (pending) decide(false, true);
   add("user", text);
   $("input").value = "";
-  busy = true; setOrb("thinking"); hint("Thinking…"); stopListening();
+  busy = true; stopListening();
+  setState("thinking", "PROCESSING", text); typing(true); buzz(8);
+  const history = store.history.slice(-(Number(prefs.context) || 12));
   try {
-    const out = await api("/api/chat", { message: text, history: store.history });
+    const out = await api("/api/chat", { message: text, history, prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title } });
+    typing(false);
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
-    add("model", out.reply, out.error);
-    for (const a of out.actions || []) if (a.open && !openUrl(a.open)) addOpenButton(a.open);
+    if (out.model) { diag.model = out.model; diag.ms = `${(out.ms / 1000).toFixed(1)} s`; diag.tools = (out.tools || []).join(", ") || "none"; }
+    add("model", out.reply, { err: out.error, animate: true, meta: out.model ? `${out.model} · ${diag.ms}` : "" });
+    for (const a of out.actions || []) if (a.open && !openUrl(a.open)) addAction(a.open);
     if (out.confirm) showConfirm(out.confirm);
-    awakeUntil = Date.now() + FOLLOW_MS;
-    busy = false; hint(handsFree ? "Listening for you…" : "Tap the orb and speak");
+    awakeUntil = Date.now() + prefs.follow * 1000;
+    busy = false;
+    chime(out.error ? "error" : "done"); buzz(out.error ? 40 : 15);
+    $("caption").textContent = out.reply.slice(0, 160) + (out.reply.length > 160 ? "…" : "");
     await say(out.reply);
   } catch (e) {
-    add("model", e.message, true);
-    if (/password/i.test(e.message)) $("settings").showModal();
+    typing(false);
+    add("model", e.message, { err: true }); chime("error");
+    if (e.auth) openSettings("general");
   } finally {
-    busy = false; setOrb(); resumeHandsFree();
+    busy = false; if (!speaking) { idleState(); resumeHandsFree(); }
   }
 }
 
@@ -117,126 +304,244 @@ function showConfirm(c) {
   pending = c;
   $("confirmText").textContent = c.summary;
   $("confirm").hidden = false;
+  buzz([20, 60, 20]);
 }
 async function decide(ok, silent = false) {
-  const p = pending;
-  pending = null; $("confirm").hidden = true;
+  const p = pending; pending = null; $("confirm").hidden = true;
   if (!p) return;
   try {
     const out = await api("/api/confirm", { id: p.id, ok });
-    if (!silent) { add("model", out.reply); await say(out.reply); }
-  } catch (e) { add("model", e.message, true); }
+    if (!silent) { add("model", out.reply, { animate: true }); chime(ok ? "done" : "error"); await say(out.reply); }
+  } catch (e) { add("model", e.message, { err: true }); }
 }
 $("confirmYes").onclick = () => decide(true);
 $("confirmNo").onclick = () => decide(false);
 
-// ---------- speech in ----------
+// ---------------- speech in ----------------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, recActive = false, handsFree = false, awakeUntil = 0, lastHeard = "";
 
 function stopListening() {
   if (rec && recActive) { try { rec.abort(); } catch { /* ignore */ } }
-  recActive = false;
+  recActive = false; $("micBtn").classList.remove("live");
 }
-
-function listen({ continuous }) {
-  if (!SR) { hint("Voice needs Chrome on Android. You can still type."); return; }
+function listen(continuous) {
+  if (!SR) { toast("Voice needs Chrome on Android. You can type instead."); return; }
   if (recActive || speaking || busy) return;
   rec = new SR();
-  rec.lang = "en-IN";
-  rec.interimResults = true;
-  rec.continuous = continuous;
-  rec.maxAlternatives = 1;
-  rec.onstart = () => { recActive = true; if (!continuous || Date.now() < awakeUntil) setOrb("listening"); };
+  rec.lang = prefs.recLang; rec.interimResults = true; rec.continuous = continuous; rec.maxAlternatives = 1;
+  rec.onstart = () => {
+    recActive = true;
+    if (!continuous) setState("listening", "LISTENING", "Listening…");
+    else if (Date.now() < awakeUntil) setState("listening", "LISTENING", "Listening… go ahead");
+  };
   rec.onresult = (ev) => {
-    let finalText = "", interim = "";
+    let fin = "", interim = "";
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
       const t = ev.results[i][0].transcript;
-      if (ev.results[i].isFinal) finalText += t; else interim += t;
+      if (ev.results[i].isFinal) fin += t; else interim += t;
     }
-    if (interim && (!continuous || Date.now() < awakeUntil || WAKE.test(interim))) $("input").value = interim.trim();
-    if (finalText) heard(finalText.trim(), continuous);
+    const awake = !continuous || Date.now() < awakeUntil;
+    if (interim && (awake || wakeRe().test(interim))) {
+      $("caption").textContent = interim.trim(); $("caption").classList.remove("dim");
+      if (R.state !== "listening") setState("listening", "LISTENING");
+    }
+    if (fin) heard(fin.trim(), continuous);
   };
   rec.onerror = (ev) => {
-    if (ev.error === "not-allowed") { hint("Allow microphone access for this site."); handsFree = false; updateHandsFree(); }
+    if (ev.error === "not-allowed") { toast("Allow the microphone for Ultron"); handsFree = false; updateHF(); }
   };
-  rec.onend = () => { recActive = false; if (!busy && !speaking) setOrb(); resumeHandsFree(); };
+  rec.onend = () => {
+    recActive = false;
+    if (!busy && !speaking) {
+      if (!continuous && lastHeard && !prefs.autoSend) { /* waiting for the user to send */ } else idleState();
+    }
+    resumeHandsFree();
+  };
   try { rec.start(); } catch { recActive = false; }
 }
-
 function heard(text, continuous) {
-  if (!continuous) return ask(text);
-  const awake = Date.now() < awakeUntil;
-  if (WAKE.test(text)) {
-    const rest = text.replace(WAKE, "").trim();
-    awakeUntil = Date.now() + FOLLOW_MS;
-    if (rest.length > 1) return ask(rest);
-    $("input").value = "";
-    return say(GREET[Math.floor(Math.random() * GREET.length)]);
+  lastHeard = text;
+  if (!continuous) {
+    if (prefs.autoSend) return ask(text);
+    $("form").hidden = false; $("input").value = text; $("input").focus(); return;
   }
-  if (awake) return ask(text);
-  $("input").value = ""; // background talk without the wake word: ignore
+  const re = wakeRe();
+  if (re.test(text)) {
+    const rest = text.replace(re, "").trim();
+    awakeUntil = Date.now() + prefs.follow * 1000;
+    chime("wake"); buzz(20);
+    if (rest.length > 1) return ask(rest);
+    if (prefs.greet) {
+      const t = prefs.title || "Sir";
+      const lines = [`Yes ${t}?`, `At your service, ${t}.`, `I'm listening, ${t}.`, `Go ahead, ${t}.`, "Online and ready."];
+      return say(lines[Math.floor(Math.random() * lines.length)]);
+    }
+    return setState("listening", "LISTENING", "Listening… go ahead");
+  }
+  if (Date.now() < awakeUntil) return ask(text);
+  // background speech without the wake word: ignored
+  idleState();
 }
-
 function resumeHandsFree() {
   if (!handsFree || busy || speaking) return;
   setTimeout(() => {
-    if (handsFree && !busy && !speaking && !recActive) {
-      hint(Date.now() < awakeUntil ? "Listening… (30 s)" : 'Say "Ultron" to wake me');
-      listen({ continuous: true });
-    }
-  }, 350);
+    if (handsFree && !busy && !speaking && !recActive) { idleState(); listen(true); }
+  }, 300);
 }
-
-function updateHandsFree() {
-  $("handsFree").textContent = `Hands-free: ${handsFree ? "on" : "off"}`;
-  $("handsFree").setAttribute("aria-pressed", String(handsFree));
+function updateHF() {
+  $("hfBtn").setAttribute("aria-pressed", String(handsFree));
+  $("hfHint").textContent = handsFree ? `Hands-free · say "${(prefs.wake.split(",")[0] || "Ultron").trim()}"` : "Hands-free off";
 }
-$("handsFree").onclick = () => {
-  handsFree = !handsFree;
-  updateHandsFree();
-  if (handsFree) { awakeUntil = 0; resumeHandsFree(); } else { stopListening(); hint("Tap the orb and speak"); setOrb(); }
+$("hfBtn").onclick = () => {
+  handsFree = !handsFree; updateHF(); buzz(10);
+  if (handsFree) { awakeUntil = 0; chime("listen"); resumeHandsFree(); } else { stopListening(); }
+  idleState();
 };
-
-$("orb").onclick = () => {
+function tapTalk() {
   if (speaking) { speechSynthesis.cancel(); return; }
   if (busy) return;
-  stopListening();
-  awakeUntil = Date.now() + FOLLOW_MS;
-  hint("Listening…");
-  setTimeout(() => listen({ continuous: false }), 120);
-};
+  stopListening(); chime("listen"); buzz(10);
+  awakeUntil = Date.now() + prefs.follow * 1000;
+  setTimeout(() => listen(false), 120);
+}
+$("micBtn").onclick = tapTalk;
+$("core").onclick = tapTalk;
+$("kbBtn").onclick = () => { $("form").hidden = !$("form").hidden; if (!$("form").hidden) $("input").focus(); };
 $("form").onsubmit = (e) => { e.preventDefault(); ask($("input").value); };
-setInterval(() => { if (handsFree && !busy && !speaking && recActive) setOrb(Date.now() < awakeUntil ? "listening" : ""); }, 1000);
+$$("#chips button").forEach((b) => (b.onclick = () => ask(b.dataset.say)));
+setInterval(() => { if (handsFree && R.state === "awake" && Date.now() > awakeUntil) idleState(); }, 1000);
 
-// ---------- settings ----------
+// ---------------- Control Center ----------------
+function openSettings(tab) {
+  $("sheet").hidden = false;
+  if (tab) showTab(tab);
+  $("pw").value = store.pw;
+  refreshStatus(); loadMemory(); renderDiag();
+}
+function closeSettings() { $("sheet").hidden = true; }
+function showTab(name) {
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.panel === name));
+  if (name === "memory") loadMemory();
+  if (name === "advanced") renderDiag();
+}
+$("openSettings").onclick = () => openSettings();
+$("statusPill").onclick = () => openSettings("links");
+$("closeSettings").onclick = closeSettings;
+$("sheet").onclick = (e) => { if (e.target === $("sheet")) closeSettings(); };
+$$(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+
+// bind generic inputs
+function syncLabels() {
+  $("rateVal").textContent = `${Number(prefs.rate).toFixed(2)}×`;
+  $("pitchVal").textContent = Number(prefs.pitch).toFixed(2);
+  $("followVal").textContent = `${prefs.follow} s`;
+  $("ctxVal").textContent = `${prefs.context} messages`;
+}
+$$("[data-pref]").forEach((el) => {
+  const k = el.dataset.pref;
+  if (el.type === "checkbox") el.checked = Boolean(prefs[k]); else el.value = prefs[k];
+  el.addEventListener(el.type === "range" || el.tagName === "INPUT" && el.type !== "checkbox" ? "input" : "change", () => {
+    prefs[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
+    savePrefs(); applyTheme(); syncLabels(); updateHF();
+  });
+});
+$$("[data-seg]").forEach((seg) => {
+  const k = seg.dataset.seg;
+  const paint = () => $$("button", seg).forEach((b) => b.classList.toggle("on", b.dataset.v === prefs[k]));
+  $$("button", seg).forEach((b) => (b.onclick = () => { prefs[k] = b.dataset.v; savePrefs(); paint(); applyTheme(); buzz(6); }));
+  paint();
+});
+$("swatches").innerHTML = Object.entries(ACCENTS).map(([k, [a, , name]]) =>
+  `<div><button data-accent="${k}" style="--c: rgb(${a})" aria-label="${name}"></button><label>${name}</label></div>`).join("");
+const paintSw = () => $$("[data-accent]").forEach((b) => b.classList.toggle("on", b.dataset.accent === prefs.accent));
+$$("[data-accent]").forEach((b) => (b.onclick = () => { prefs.accent = b.dataset.accent; savePrefs(); applyTheme(); paintSw(); buzz(8); }));
+paintSw();
+$("voiceSel").onchange = () => { prefs.voice = $("voiceSel").value; savePrefs(); };
+$("testVoice").onclick = () => say(`Hello ${prefs.title || "Sir"}. All systems are online. How can I help?`);
+
+$("savePw").onclick = async () => {
+  store.pw = $("pw").value.trim();
+  const ok = await refreshStatus();
+  toast(ok ? "Unlocked ✓" : "That password didn't work");
+  if (ok) { chime("done"); buzz(20); }
+};
+$("refreshStatus").onclick = () => refreshStatus().then((ok) => toast(ok ? "Status updated" : "Couldn't reach Ultron"));
+$("connectGoogle").onclick = async () => {
+  try { const { url } = await api("/api/google-auth"); if (url) location.href = url; } catch (e) { toast(e.message); }
+};
+$("clearChat").onclick = () => { store.history = []; $("feed").innerHTML = ""; document.body.classList.remove("chatting"); toast("Conversation cleared"); };
+$("resetPrefs").onclick = () => { localStorage.removeItem("ultron_prefs"); location.reload(); };
+$("forgetDevice").onclick = () => {
+  if (!confirm("Sign this phone out of Ultron? Your settings and chat on this phone will be cleared.")) return;
+  ["ultron_pw", "ultron_history", "ultron_prefs"].forEach((k) => localStorage.removeItem(k));
+  location.reload();
+};
+
 async function refreshStatus() {
-  if (!store.pw) { $("state").textContent = "set password"; return; }
+  const pill = $("statusPill");
+  if (!store.pw) { pill.className = "pill bad"; $("statusText").textContent = "Locked"; renderLinks(null); return false; }
   try {
     const s = await api("/api/status");
-    const tick = (b) => (b ? "✓" : "✗");
-    $("status").textContent =
-      `Gemini ${tick(s.gemini)}   Memory: ${s.memory}${s.memories != null ? ` (${s.memories} items)` : ""}\n` +
-      `Google ${s.google ? "✓ connected" : s.googleApp ? "✗ tap Connect Google" : "✗ not set up"}\n` +
-      `Instagram ${tick(s.instagram)}   Facebook ${tick(s.facebook)}   Telegram ${tick(s.telegram)}` +
-      (s.memoryError ? `\nMemory problem: ${s.memoryError}` : "");
-    $("state").textContent = s.gemini ? "online" : "Gemini key missing";
+    const ready = s.gemini;
+    pill.className = `pill ${ready ? "ok" : "bad"}`;
+    $("statusText").textContent = ready ? "Online" : "No brain key";
+    diag.google = s.google ? "connected" : "not connected";
+    diag.memory = `${s.memory}${s.memories != null ? ` · ${s.memories} items` : ""}${s.memoryError ? ` · ${s.memoryError}` : ""}`;
+    renderLinks(s); renderDiag();
+    return true;
   } catch (e) {
-    $("status").textContent = e.message;
-    $("state").textContent = "check password";
+    pill.className = "pill bad"; $("statusText").textContent = e.auth ? "Locked" : "Offline";
+    renderLinks(null); return false;
   }
 }
-$("openSettings").onclick = () => { $("pw").value = store.pw; $("speak").checked = store.speak; $("settings").showModal(); refreshStatus(); };
-$("closeSettings").onclick = () => $("settings").close();
-$("savePw").onclick = () => { store.pw = $("pw").value.trim(); refreshStatus(); };
-$("speak").onchange = () => { store.speak = $("speak").checked; };
-$("clearChat").onclick = () => { store.history = []; $("log").innerHTML = ""; };
-$("connectGoogle").onclick = async () => {
-  try { const { url, error } = await api("/api/google-auth"); if (url) location.href = url; else $("status").textContent = error; }
-  catch (e) { $("status").textContent = e.message; }
+function renderLinks(s) {
+  const rows = [
+    ["Gemini brain", s?.gemini, "Free tier"], ["Shared memory", s?.memory === "cloud", s ? `${s.memories ?? 0} items` : ""],
+    ["Google · Gmail, Calendar, YouTube", s?.google, s?.googleApp ? (s.google ? "Connected" : "Tap Connect") : "Not set up"],
+    ["Instagram", s?.instagram, ""], ["Facebook Page", s?.facebook, ""], ["Telegram", s?.telegram, ""],
+  ];
+  $("links").innerHTML = rows.map(([n, on, sub]) =>
+    `<div class="link-row ${on ? "on" : ""}"><i></i><b>${esc(n)}</b><small>${esc(sub || (on ? "On" : "Off"))}</small></div>`).join("");
+  $("connectGoogle").textContent = s?.google ? "Reconnect Google" : "Connect Google · Gmail, Calendar, YouTube";
+}
+function renderDiag() {
+  const rows = { "Last model": diag.model, "Response time": diag.ms, "Tools used": diag.tools, Google: diag.google,
+    Memory: diag.memory, Voices: `${voices.length} available`, "Speech input": SR ? "supported" : "not supported",
+    "Installed": matchMedia("(display-mode: standalone)").matches ? "yes" : "no (browser tab)" };
+  $("diag").innerHTML = Object.entries(rows).map(([k, v]) => `<span>${esc(k)}</span><b>${esc(v)}</b>`).join("");
+}
+
+async function loadMemory() {
+  if (!store.pw) { $("memList").innerHTML = '<p class="note">Unlock first.</p>'; return; }
+  try {
+    const { items } = await api("/api/memory");
+    $("memCount").textContent = `· ${items.length}`;
+    $("memList").innerHTML = items.length ? items.map((m) =>
+      `<div class="mem"><span class="tag">${esc(m.kind)}</span><p>${esc(m.text)}${m.phone ? ` · ${esc(m.phone)}` : ""}</p><button data-del="${m.id}" aria-label="Delete">✕</button></div>`).join("")
+      : '<p class="note">Nothing yet. Teach Ultron a rule above, or say "remember that…".</p>';
+    $$("[data-del]").forEach((b) => (b.onclick = async () => {
+      await api("/api/memory", { action: "delete", id: b.dataset.del }); buzz(10); loadMemory();
+    }));
+  } catch (e) { $("memList").innerHTML = `<p class="note">${esc(e.message)}</p>`; }
+}
+$("memAdd").onclick = async () => {
+  const text = $("memText").value.trim();
+  if (!text) return;
+  try { await api("/api/memory", { action: "add", kind: prefs.memKind, text }); $("memText").value = ""; toast("Saved to memory"); loadMemory(); }
+  catch (e) { toast(e.message); }
 };
 
-// restore recent conversation
-for (const h of store.history.slice(-10)) add(h.role, h.text);
-if (!store.pw) $("settings").showModal();
-refreshStatus();
+// install prompt
+let installEvt = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; $("installBtn").hidden = false; });
+$("installBtn").onclick = async () => { if (installEvt) { installEvt.prompt(); installEvt = null; $("installBtn").hidden = true; } };
+
+// ---------------- start ----------------
+applyTheme(); syncLabels(); updateHF(); idleState();
+for (const h of store.history.slice(-12)) add(h.role, h.text);
+if (!store.pw) openSettings("general"); else refreshStatus();
+if (new URLSearchParams(location.search).has("google")) toast("Google connected ✓");
+if (prefs.autoHF && SR) { handsFree = true; updateHF(); resumeHandsFree(); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

@@ -6,10 +6,10 @@ export const config = { maxDuration: 60 };
 export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
   if (!authorized(req, res)) return;
-  const { message = "", history = [] } = await body(req);
+  const { message = "", history = [], prefs = {} } = await body(req);
   if (!String(message).trim()) return send(res, 400, { error: "Say something first." });
   try {
-    send(res, 200, await chat(String(message), Array.isArray(history) ? history : []));
+    send(res, 200, await chat(String(message), Array.isArray(history) ? history : [], prefs && typeof prefs === "object" ? prefs : {}));
   } catch (e) {
     send(res, 200, { reply: clip(e.message, 300), actions: [], confirm: null, error: true });
   }
