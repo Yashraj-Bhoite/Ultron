@@ -1,6 +1,6 @@
 // Google sign-in (one-time) + Gmail, Calendar and YouTube calls. All free API quotas.
 import { env, fetchJson, clip } from "./util.js";
-import { kvGet, kvSet } from "./store.js";
+import { kvGet, kvSet, kvDel } from "./store.js";
 
 export const SCOPES = [
   "openid",
@@ -42,21 +42,29 @@ export async function exchangeCode(code, redirect) {
 let cache = { token: "", exp: 0 };
 
 export async function connected() {
-  return Boolean(await kvGet("google_refresh"));
+  if (!(await kvGet("google_refresh"))) return false;
+  try { await token(); return true; } catch (e) { return !/expired/i.test(e.message); } // network hiccup ≠ disconnected
 }
 
 async function token() {
   if (cache.token && cache.exp > Date.now()) return cache.token;
   const refresh = await kvGet("google_refresh");
   if (!refresh) throw new Error("Google isn't connected yet. Open Settings in the app and tap Connect Google.");
-  const tok = await fetchJson("https://oauth2.googleapis.com/token", {
+  let tok;
+  try { tok = await fetchJson("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       refresh_token: refresh, grant_type: "refresh_token",
       client_id: env("GOOGLE_CLIENT_ID"), client_secret: env("GOOGLE_CLIENT_SECRET"),
     }),
-  });
+  }); } catch (e) {
+    if (/invalid_grant|expired|revoked/i.test(e.message)) {
+      await kvDel("google_refresh"); // so the app shows "Connect Google" again
+      throw new Error("Your Google sign-in expired. Open Ultron settings › Connections and tap Connect Google — it takes 10 seconds.");
+    }
+    throw e;
+  }
   cache = { token: tok.access_token, exp: Date.now() + (tok.expires_in - 60) * 1000 };
   return cache.token;
 }
