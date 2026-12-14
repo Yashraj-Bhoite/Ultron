@@ -87,14 +87,27 @@ object CallAssistant {
         if (ringing?.key == key) return true
         val x = n.extras
         val name = (x.getCharSequence(Notification.EXTRA_TITLE) ?: "Unknown caller").toString()
+        val now = System.currentTimeMillis()
+        // The dialer often re-posts the same ringing call (screen on, full-screen view, new key): same caller within 45 s = same call.
+        val same = (ringing?.name == name) || (lastName == name && now - lastAt < 45_000)
         ringing = Ringing(key, name, answer, decline)
+        if (same) { log("same call re-posted, not announcing again"); return true }
+        lastName = name; lastAt = now
         if (enabled(ctx)) announce(ctx, name)
         return true
     }
 
+    private var lastName = ""
+    private var lastAt = 0L
+
     fun onRemoved(ctx: Context, key: String) {
         if (ringing?.key != key) return
-        ringing = null
+        // Wait a moment: if the dialer just swapped notifications, the call is still ringing under a new key.
+        main.postDelayed({ if (ringing?.key == key) ended(ctx) }, 1500)
+    }
+
+    private fun ended(ctx: Context) {
+        ringing = null; lastAt = 0L
         stopListening(); restoreRing(ctx); restoreVolume(ctx)
         notifyApp(ctx, "ended")
         WakeService.instance?.resumeWake()
