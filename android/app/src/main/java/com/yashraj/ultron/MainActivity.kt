@@ -213,7 +213,7 @@ class MainActivity : Activity() {
             "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             "permissions" -> { askBasics(); return }
-            "access" -> if (Build.VERSION.SDK_INT >= 33) Intent(Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS)
+            "access" -> if (Build.VERSION.SDK_INT >= 33) Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
                 .putExtra(Intent.EXTRA_COMPONENT_NAME, android.content.ComponentName(this, UltronAccess::class.java).flattenToString())
                 else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "location" -> { requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 4); return }
