@@ -169,6 +169,7 @@ class MainActivity : Activity() {
         val wake = i?.getBooleanExtra("wake", false) == true ||
             i?.action == Intent.ACTION_ASSIST || i?.action == Intent.ACTION_VOICE_COMMAND
         if (!wake) return
+        if (i?.action == Intent.ACTION_ASSIST || i?.action == Intent.ACTION_VOICE_COMMAND) UltronAccess.instance?.snapshot()
         i?.removeExtra("wake")
         if (pageReady) js("window.__ultronWake && window.__ultronWake()") else pendingWake = true
     }
@@ -212,6 +213,9 @@ class MainActivity : Activity() {
             "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg) else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             "permissions" -> { askBasics(); return }
+            "access" -> if (Build.VERSION.SDK_INT >= 33) Intent(Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS)
+                .putExtra(Intent.EXTRA_COMPONENT_NAME, android.content.ComponentName(this, UltronAccess::class.java).flattenToString())
+                else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "location" -> { requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 4); return }
             "phone" -> { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS, Manifest.permission.ANSWER_PHONE_CALLS), 3); return }
             "notify" -> if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
@@ -227,8 +231,7 @@ class MainActivity : Activity() {
     private fun openExternal(url: String) {
         try {
             val i = if (url.startsWith("intent:")) Intent.parseUri(url, Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(i)
+            PhoneActions.start(this, i)
         } catch (_: Exception) { }
     }
 
@@ -397,7 +400,7 @@ class MainActivity : Activity() {
                 else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     // Conversation over on a locked phone: go back to the lock screen.
-                    if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) moveTaskToBack(true)
+                    if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true && !PhoneActions.unlocking) moveTaskToBack(true)
                 }
             }
         }
@@ -440,12 +443,22 @@ class MainActivity : Activity() {
             return JSONObject().put("lat", l.latitude).put("lon", l.longitude).put("acc", l.accuracy.toInt())
                 .put("age", ((System.currentTimeMillis() - l.time) / 1000).toInt()).toString()
         }
+        /** The screen as it was when you said "Ultron": {app, text, image(base64 jpeg), age} or {error}. */
+        @JavascriptInterface fun screen(): String {
+            if (!UltronAccess.enabled()) return JSONObject().put("error", "off").toString()
+            val s = UltronAccess.shot ?: return JSONObject().put("error", "none").toString()
+            if (s.optBoolean("private")) return JSONObject().put("error", "private").toString()
+            val out = JSONObject(s.toString()); out.put("age", ((System.currentTimeMillis() - s.optLong("at")) / 1000).toInt()); out.remove("at")
+            return out.toString()
+        }
+        @JavascriptInterface fun setGrammar(on: Boolean) { prefs.edit().putBoolean("grammar", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
             return JSONObject()
                 .put("version", BuildConfigCompat.code(this@MainActivity))
                 .put("mic", hasMic())
                 .put("notifications", hasNotify())
+                .put("access", UltronAccess.enabled())
                 .put("location", checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                 .put("overlay", Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this@MainActivity))
                 .put("battery", pm?.isIgnoringBatteryOptimizations(packageName) == true)

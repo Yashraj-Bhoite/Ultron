@@ -4,9 +4,10 @@ import { send } from "../lib/util.js";
 import vision from "../lib/routes/vision.js";
 import translate from "../lib/routes/translate.js";
 import models from "../lib/routes/models.js";
+import grammar from "../lib/routes/grammar.js";
 
 export const config = { maxDuration: 60 };
-const ROUTES = { vision, translate, models };
+const ROUTES = { vision, translate, models, grammar };
 
 export default async function handler(req, res) {
   const u = new URL(req.url || "/", "http://x");

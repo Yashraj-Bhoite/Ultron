@@ -60,7 +60,7 @@ object PhoneActions {
             ?: list.firstOrNull { it.first.length >= 4 && q.contains(it.first) }
             ?: return ""
         val launch = a.packageManager.getLaunchIntentForPackage(hit.third) ?: return ""
-        a.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        start(a, launch)
         return hit.second
     }
 
@@ -108,7 +108,9 @@ object PhoneActions {
             "torch" -> torch(a, x.optBoolean("on", true))
             "volume" -> volume(a, x.optInt("percent", 50))
             "play" -> play(a, x.optString("query"), x.optString("app"))
-            "camera" -> view(a, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Camera")
+            // The secure camera opens over the lock screen without unlocking (like the camera shortcut).
+            "camera" -> if (isLocked(a)) { a.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "Camera open." }
+                        else view(a, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Camera")
             "settings" -> settings(a, x.optString("page"))
             "songsearch" -> songSearch(a)
             else -> "!I can't do that on the phone yet."
@@ -116,7 +118,23 @@ object PhoneActions {
     } catch (e: Exception) { "!That didn't work: ${e.message?.take(80)}" }
 
     private fun view(a: Activity, i: Intent, what: String): String {
-        a.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return "Opened $what."
+        start(a, i); return if (isLocked(a)) "Opening $what — unlock with your fingerprint or face." else "Opened $what."
+    }
+
+    fun isLocked(a: Activity) = a.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+    /** True while the lock screen is asking for fingerprint/face so an app can open (don't go back to the lock screen then). */
+    @Volatile var unlocking = false
+
+    /** Open an app/page. On a locked phone: show the fingerprint/face prompt right on the lock screen, then open it. */
+    fun start(a: Activity, i: Intent) {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!isLocked(a) || android.os.Build.VERSION.SDK_INT < 26) { a.startActivity(i); return }
+        unlocking = true
+        a.getSystemService(android.app.KeyguardManager::class.java).requestDismissKeyguard(a, object : android.app.KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() { unlocking = false; try { a.startActivity(i) } catch (_: Exception) { } }
+            override fun onDismissCancelled() { unlocking = false }
+            override fun onDismissError() { unlocking = false }
+        })
     }
 
     private fun call(a: Activity, who: String): String {
@@ -134,7 +152,7 @@ object PhoneActions {
     private fun whatsapp(a: Activity, who: String, text: String): String {
         val num = number(a, who) ?: return needContacts(a, who)
         if (num.isBlank()) return "!I couldn't find a number for $who."
-        a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$num?text=${Uri.encode(text)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        start(a, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$num?text=${Uri.encode(text)}")))
         return "WhatsApp chat with $who is open with your message."
     }
 

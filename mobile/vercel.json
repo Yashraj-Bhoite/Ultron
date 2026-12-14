@@ -35,6 +35,10 @@
     {
       "source": "/api/models",
       "destination": "/api/ai?fn=models"
+    },
+    {
+      "source": "/api/grammar",
+      "destination": "/api/ai?fn=grammar"
     }
   ]
 }

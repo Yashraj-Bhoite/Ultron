@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="access_desc">Lets Ultron see the screen when you ask "what am I looking at", and suggest grammar fixes while you type in English. Nothing is read from password fields or banking and payment apps. Ultron only looks when you ask, or when you pause typing (grammar helper, can be switched off in Ultron settings).</string>
+</resources>

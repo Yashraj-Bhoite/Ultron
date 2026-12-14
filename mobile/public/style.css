@@ -268,3 +268,4 @@ body.native .confirm { backdrop-filter: none; }
 @keyframes camflash{from{opacity:.8}to{opacity:0}}
 .cam-close{position:absolute;top:calc(env(safe-area-inset-top) + 14px);right:16px;width:44px;height:44px;border-radius:50%;border:1px solid #fff4;background:#0008;color:#fff;font-size:18px}
 body.translating #stateLabel{color:#ffd36b}
+body.native .toggle.app-only { display: flex; }

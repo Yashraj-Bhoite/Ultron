@@ -194,6 +194,33 @@ await run(chat, { message: "where am i", phone: { app: true, location: { error: 
 last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
 assert.match(JSON.stringify(last.contents.at(-1)), /switched off/);
 globalThis.fetch = realFetch;
+// about me, jobs, screen
+script = [call({ name: "update_about_me", args: { fact: "Data analyst at Deye India, 2 years" } }), text("Noted.")];
+await run(chat, { message: "I'm a data analyst at Deye for 2 years" });
+script = [text("Hello.")];
+await run(chat, { message: "hi" });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.match(last.systemInstruction.parts[0].text, /Data analyst at Deye India/);
+assert.match(last.systemInstruction.parts[0].text, /never post, apply/);
+script = [call({ name: "job_search", args: { role: "data analyst", location: "Pune" } }), text("Three openings found."), text("Three openings found.")];
+r = await run(chat, { message: "any new data analyst jobs in pune" });
+assert.ok(calls.some((c) => c.url.includes("generativelanguage") && c.opts.body?.includes("googleSearch") && c.opts.body.includes("data analyst")));
+script = [call({ name: "open_profile", args: { site: "Naukri" } }), text("Opening it.")];
+r = await run(chat, { message: "ok open naukri", phone: { app: true } });
+assert.equal(r.body.actions[0].open, "https://www.naukri.com/mnjuser/profile");
+script = [call({ name: "look_screen", args: { question: "what am I doing" } }), text("Let me look.")];
+r = await run(chat, { message: "what am i doing", phone: { app: true } });
+assert.equal(r.body.actions[0].screen, true);
+script = [text("You're reading a job post for a Data Analyst at Infosys.")];
+r = await run(vision, { screen: { app: "LinkedIn", text: "Data Analyst · Infosys · Pune" }, question: "what is this" });
+assert.match(r.body.reply, /Infosys/);
+const grammar = (await import("../lib/routes/grammar.js")).default;
+script = [text('{"changed":true,"fixed":"I am going to the office tomorrow."}')];
+r = await run(grammar, { text: "i am go to office tomorow" });
+assert.deepEqual(r.body, { changed: true, fixed: "I am going to the office tomorrow." });
+script = [text('{"changed":false,"fixed":"All good here."}')];
+r = await run(grammar, { text: "All good here." });
+assert.equal(r.body.changed, false);
 // Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup
 script = [{ status: 503, msg: "overloaded" }, { status: 503, msg: "overloaded" }, { status: 429, msg: "Resource exhausted, retry in 20s" }, text("Back again, sir.")];
 let t1 = Date.now();

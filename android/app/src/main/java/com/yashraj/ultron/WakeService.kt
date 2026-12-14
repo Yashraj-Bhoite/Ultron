@@ -429,6 +429,7 @@ class WakeService : Service() {
     private fun woke() {
         Log.i(TAG, "wake word")
         pauseWake()
+        UltronAccess.instance?.snapshot() // see the app you were in, before Ultron covers it
         try {
             val v = getSystemService(Vibrator::class.java)
             v?.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))

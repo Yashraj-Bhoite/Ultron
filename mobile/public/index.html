@@ -186,6 +186,7 @@
           </div>
           <div class="card">
             <h3>Safety</h3>
+            <label class="toggle app-only"><span>Grammar helper<small>While you type English in any app, a bubble suggests the corrected text. Never in password fields or banking apps.</small></span><input type="checkbox" data-pref="grammar"><i></i></label>
             <label class="toggle"><span>Approve by voice<small>Say "yes" / "approve" to confirm sends, posts, deletes</small></span><input type="checkbox" data-pref="voiceConfirm"><i></i></label>
             <p class="note">Sending email, deleting email and posting on Instagram or Facebook always need your approval.</p>
           </div>
@@ -220,6 +221,12 @@
         </section>
 
         <section data-panel="memory" class="panel">
+          <div class="card">
+            <h3>About me</h3>
+            <p class="note">Ultron uses this in every answer: job hunting, emails, suggestions. It also adds facts when you tell it ("my notice period is 30 days").</p>
+            <textarea id="aboutMe" rows="7" maxlength="4000" placeholder="Name, job & company, years of experience, skills, education, city, career goals, roles you want, expected salary, notice period…"></textarea>
+            <button id="aboutSave" class="btn primary wide">Save About me</button>
+          </div>
           <div class="card">
             <h3>Teach Ultron</h3>
             <div class="inline"><input id="memText" maxlength="400" placeholder="e.g. Always call my mom 'Aai'"><button id="memAdd" class="btn primary sm">Save</button></div>

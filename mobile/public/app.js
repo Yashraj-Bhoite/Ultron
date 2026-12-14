@@ -10,7 +10,7 @@ const DEFAULTS = {
   speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
   cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
   wake: "ultron, hey ultron", follow: 60, autoHF: false, greet: true, voiceConfirm: true,
-  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule",
+  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule", grammar: true,
 };
 const ACCENTS = {
   cyan: ["0 224 255", "122 92 255", "Arc"], red: ["255 45 85", "255 140 40", "Ultron"], violet: ["168 110 255", "60 140 255", "Nebula"],
@@ -327,6 +327,30 @@ async function lookFlow(question) {
 }
 $("camClose")?.addEventListener("click", () => { $("cam").hidden = true; });
 
+// ---------------- your screen ----------------
+async function screenFlow(question) {
+  if (busy) return;
+  busy = true; if (awake()) touch();
+  let reply;
+  try {
+    const shot = JSON.parse(NATIVE?.screen?.() || '{"error":"app"}');
+    if (shot.error === "off") reply = "To see your screen I need the Screen and typing helper. Open settings, Control Center, and tap Fix next to it, then switch Ultron on.";
+    else if (shot.error === "private") reply = "That was a banking, payment or password screen, so I didn't look at it.";
+    else if (shot.error) reply = "I didn't catch the screen. Open the app you want me to see, then say Ultron and ask again.";
+    else {
+      setState("thinking", "READING SCREEN", shot.app || ""); typing(true);
+      const out = await api("/api/vision", { screen: { app: shot.app, text: shot.text }, image: shot.image || "", question, lang: prefs.lang === "hindi" ? "hindi" : "english" });
+      reply = out.reply || "I couldn't make sense of that screen.";
+    }
+  } catch (e) { reply = e.message; }
+  typing(false);
+  store.history = [...store.history, { role: "user", text: question || "What's on my screen?" }, { role: "model", text: reply }];
+  add("model", reply, { animate: true }); logEvent(`screen: ${reply.slice(0, 50)}`);
+  busy = false;
+  await say(reply);
+  if (awake()) { touch(); if (NATIVE) listenSoon(); }
+}
+
 // ---------------- live translator ----------------
 const LOCALES = { en: "en-IN", hi: "hi-IN", mr: "mr-IN", gu: "gu-IN", ta: "ta-IN", te: "te-IN", kn: "kn-IN", ml: "ml-IN", bn: "bn-IN", ur: "ur-IN",
   es: "es-ES", fr: "fr-FR", de: "de-DE", ar: "ar-SA", ja: "ja-JP", zh: "zh-CN" };
@@ -378,6 +402,7 @@ function playLastSong(text) {
 function runAction(a) {
   if (a.song) return void songFlow();
   if (a.camera) return void lookFlow(a.question);
+  if (a.screen) return void screenFlow(a.question);
   if (a.translate) return void startTranslator(a.translate);
   if (a.native?.type === "reply") {
     if (!NATIVE?.replyNotification) return toast("Replying works in the Ultron Android app (v17+)");
@@ -737,9 +762,9 @@ async function ask(text) {
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
     if (out.model) { diag.model = out.model; diag.ms = `${(out.ms / 1000).toFixed(1)} s`; diag.tools = (out.tools || []).join(", ") || "none"; }
     add("model", out.reply, { err: out.error, animate: true, meta: out.model ? `${out.model} · ${diag.ms}` : "" });
-    const after = (out.actions || []).filter((a) => a.camera || a.translate);
+    const after = (out.actions || []).filter((a) => a.camera || a.translate || a.screen);
     const later = (out.actions || []).filter((a) => a.leave);
-    for (const a of (out.actions || []).filter((x) => !x.leave && !x.camera && !x.translate)) runAction(a);
+    for (const a of (out.actions || []).filter((x) => !x.leave && !x.camera && !x.translate && !x.screen)) runAction(a);
     if (out.confirm) showConfirm(out.confirm);
     if (awake()) touch();
     busy = false;
@@ -935,7 +960,7 @@ $$("[data-pref]").forEach((el) => {
   el.addEventListener(el.type === "range" || el.tagName === "INPUT" && el.type !== "checkbox" ? "input" : "change", () => {
     prefs[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     savePrefs(); applyTheme(); syncLabels(); updateHF();
-    if (["tVoice", "depth", "tRate", "title"].includes(k)) syncNative();
+    if (["tVoice", "depth", "tRate", "title", "grammar"].includes(k)) syncNative();
     if (["tVoice", "depth", "tRate", "title", "cloudVoice"].includes(k)) { clearTimeout(prefetchVoice.t); prefetchVoice.t = setTimeout(prefetchVoice, 2500); }
   });
 });
@@ -1015,10 +1040,15 @@ function renderDiag() {
     `<span>Recent events</span><b style="white-space:pre-line;font-weight:400">${esc(events.slice(-12).join("\n") || "none yet")}</b>`;
 }
 
+$("aboutSave")?.addEventListener("click", async () => {
+  try { await api("/api/memory", { action: "about", text: $("aboutMe").value }); toast("About me saved"); buzz(10); }
+  catch (e) { toast(e.message); }
+});
 async function loadMemory() {
   if (!store.pw) { $("memList").innerHTML = '<p class="note">Unlock first.</p>'; return; }
   try {
-    const { items } = await api("/api/memory");
+    const { items, about = "" } = await api("/api/memory");
+    if (document.activeElement !== $("aboutMe")) $("aboutMe").value = about;
     $("memCount").textContent = `· ${items.length}`;
     $("memList").innerHTML = items.length ? items.map((m) =>
       `<div class="mem"><span class="tag">${esc(m.kind)}</span><p>${esc(m.text)}${m.phone ? ` · ${esc(m.phone)}` : ""}</p><button data-del="${m.id}" aria-label="Delete">✕</button></div>`).join("")
@@ -1089,6 +1119,7 @@ function renderNative() {
   $("nativeRows").innerHTML =
     row(s.mic, "Microphone", "", "permissions") +
     row(s.notifications, "Notifications", "", "permissions") +
+    (s.access === undefined ? "" : row(s.access, "Screen & typing helper", "“What am I looking at?” · grammar bubble", "access")) +
     (s.location === undefined ? "" : row(s.location, "Location", "For “where am I”, weather here, nearby", "location")) +
     row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
@@ -1191,6 +1222,7 @@ addEventListener("online", () => prefetchVoice());
 function syncNative() {
   if (!NATIVE) return;
   NATIVE.setAuth?.(store.pw);
+  NATIVE.setGrammar?.(Boolean(prefs.grammar));
   NATIVE.setVoice?.(prefs.tVoice, Number(prefs.depth) || -12, Number(prefs.tRate) || -6, prefs.title || "Sir");
 }
 if (NATIVE) {
