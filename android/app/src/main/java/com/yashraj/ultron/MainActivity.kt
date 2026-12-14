@@ -403,9 +403,11 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun wakePhrases(): String = org.json.JSONArray(WakeService.learned(this@MainActivity)).toString()
-        @JavascriptInterface fun addWakePhrase(p: String) {
-            val clean = p.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim()
-            if (clean.isNotBlank()) WakeService.saveLearned(this@MainActivity, WakeService.learned(this@MainActivity) + clean)
+        /** Returns the wake phrase it learned ("" = rejected because it didn't sound like "Ultron"). */
+        @JavascriptInterface fun addWakePhrase(p: String): String {
+            val part = WakeService.wakePart(p)
+            if (part.isNotBlank()) WakeService.saveLearned(this@MainActivity, WakeService.learned(this@MainActivity) + part)
+            return part
         }
         @JavascriptInterface fun clearWakePhrases() { WakeService.saveLearned(this@MainActivity, emptyList()) }
         /** Record a short clip for "what's this song?"; result arrives as window.__ultronClip(base64Wav or ""). */
@@ -508,6 +510,11 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun setGrammar(on: Boolean) { prefs.edit().putBoolean("grammar", on).apply() }
+        /** The Accessibility switch itself (even if Android hasn't started the helper yet). */
+        private fun accessSwitchOn(): Boolean {
+            val list = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+            return list.split(':').any { it.equals("$packageName/${UltronAccess::class.java.name}", true) || it.equals("$packageName/.UltronAccess", true) }
+        }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)
             return JSONObject()
@@ -515,6 +522,7 @@ class MainActivity : Activity() {
                 .put("mic", hasMic())
                 .put("notifications", hasNotify())
                 .put("access", UltronAccess.enabled())
+                .put("accessOn", accessSwitchOn())
                 .put("location", checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                 .put("overlay", Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this@MainActivity))
                 .put("battery", pm?.isIgnoringBatteryOptimizations(packageName) == true)

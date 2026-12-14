@@ -1357,7 +1357,8 @@ function renderNative() {
   $("nativeRows").innerHTML =
     row(s.mic, "Microphone", "", "permissions") +
     row(s.notifications, "Notifications", "", "permissions") +
-    (s.access === undefined ? "" : row(s.access, "Screen & typing helper", "“What am I looking at?” · grammar bubble", "access")) +
+    (s.access === undefined ? "" : (s.access || !s.accessOn) ? row(s.access, "Screen & typing helper", "“What am I looking at?” · grammar bubble", "access")
+      : `<div class="link-row warn"><i></i><b>Screen & typing helper</b><small>Switched on, but Android paused it. Tap Restart, turn Ultron off and on again.</small><button class="btn sm" data-setup="access">Restart</button></div>`) +
     (s.location === undefined ? "" : row(s.location, "Location", "For “where am I”, weather here, nearby", "location")) +
     row(s.overlay, "Open over other apps", "Wake opens Ultron", "overlay") +
     row(s.battery, "Battery unrestricted", "Keeps listening", "battery") +
@@ -1435,11 +1436,9 @@ $("trainWake").onclick = async () => {
       window.__ultronTrained = (x, why) => { clearTimeout(to); window.__ultronTrained = null; if (why) logEvent(`training: ${why}`); res(String(x || "").toLowerCase().trim()); };
       NATIVE.trainWake();
     });
-    const words = heard.split(/\s+/).filter(Boolean);
-    if (heard && words.length <= 4 && heard.length >= 3 && !COMMON.test(heard)) {
-      NATIVE.addWakePhrase(heard); learnedNow++;
-      $("trainStatus").textContent = `Heard “${heard}” ✓`;
-    } else $("trainStatus").textContent = heard ? `Heard “${heard}” — too unclear, skipped` : "Didn't catch that";
+    const kept = heard ? String(NATIVE.addWakePhrase(heard) || "") : ""; // the phone keeps it only if it sounds like "Ultron"
+    if (kept) { learnedNow++; $("trainStatus").textContent = `Heard “${kept}” ✓`; }
+    else $("trainStatus").textContent = heard ? `Heard “${heard}” — that's not “Ultron”, skipped (other voices or noise?)` : "Didn't catch that";
     await new Promise((r) => setTimeout(r, 1100));
   }
   btn.disabled = false;
@@ -1464,6 +1463,7 @@ $("voiceReset")?.addEventListener("click", () => { NATIVE?.clearVoice?.(); rende
 
 // ---------------- start ----------------
 if (isKilled()) applyKilled(true);
+if (NATIVE?.clearVoice && !prefs.voiceV2) { NATIVE.clearVoice(); prefs.voiceV2 = true; savePrefs(); }
 applyTheme(); syncLabels(); updateHF(); idleState();
 for (const h of store.history.slice(-12)) add(h.role, h.text);
 if (!store.pw) openSettings("general"); else refreshStatus();

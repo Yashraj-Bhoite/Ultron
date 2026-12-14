@@ -279,3 +279,6 @@ body.killed .hero { pointer-events: none; }
 body.killed::after { content: "ULTRON IS OFF · tap ⏻ to turn on"; position: fixed; left: 50%; top: 46%; transform: translate(-50%, -50%);
   font: 600 14px/1.4 var(--mono, monospace); letter-spacing: .18em; color: #ff9b9b; text-align: center; pointer-events: none; }
 body.live #stateLabel { color: #7dffb0; }
+
+.link-row.warn i { background: #ffc857; box-shadow: 0 0 8px #ffc857; }
+.link-row.warn small { color: #ffd98a; }

@@ -53,12 +53,38 @@ class WakeService : Service() {
         )
 
         // How "Ultron" is usually heard by the small model (it isn't a dictionary word).
-        private val DEFAULT_PHRASES = listOf("ultra on", "ultra", "alter on", "electron", "all tron", "ultra one", "hey ultra")
+        private val DEFAULT_PHRASES = listOf("ultra on", "ultra", "alter on", "all tron", "ultra one", "hey ultra")
+
+        private fun lev(a: String, b: String): Int {
+            val d = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                var prev = d[0]; d[0] = i
+                for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t }
+            }
+            return d[b.length]
+        }
+        private val TARGETS = listOf("ultron", "ultraon", "ultran", "altron", "ultrone")
+        /** True only for what sounds like "Ultron" (ultra on, alter on, all tron...). Rejects ordinary words like "drawn". */
+        fun soundsLikeUltron(text: String): Boolean {
+            val w = text.lowercase().replace(Regex("[^a-z ]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() && it != "hey" && it != "ok" && it != "hi" }
+            if (w.isEmpty()) return false
+            for (n in 1..minOf(2, w.size)) {
+                val s = w.take(n).joinToString("")
+                if (s.length in 4..9 && TARGETS.any { lev(s, it) <= 2 } && s[0] in "auoe") return true
+            }
+            return false
+        }
+        /** The part of a training line that is the wake word ("ultron call my mom" -> "ultra on" as heard). */
+        fun wakePart(text: String): String {
+            val w = text.lowercase().replace(Regex("[^a-z ]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() }
+            for (n in minOf(3, w.size) downTo 1) { val p = w.take(n).joinToString(" "); if (soundsLikeUltron(p)) return p.removePrefix("hey ").trim() }
+            return ""
+        }
 
         /** Phrases the user taught by saying "Ultron" (how the offline model hears *their* voice). */
         fun learned(ctx: Context): List<String> = try {
             val a = org.json.JSONArray(ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("wakePhrases", "[]"))
-            (0 until a.length()).map { a.getString(it) }
+            (0 until a.length()).map { a.getString(it) }.filter { soundsLikeUltron(it) } // old bad entries ("drawn") are dropped
         } catch (_: Exception) { emptyList() }
 
         fun saveLearned(ctx: Context, list: List<String>) {
@@ -424,7 +450,11 @@ class WakeService : Service() {
                 val rec = if (grammar != null) Recognizer(m, 16000f, grammar) else Recognizer(m, 16000f)
                 val sm = spk
                 if (enroll && sm != null) rec.setSpeakerModel(sm)
-                val learn = { json: String? -> if (enroll) spkVector(json)?.let { addVoiceSample(this, it) } }
+                val learn = { json: String? ->
+                    // Only learn the voice from lines that really were "Ultron…", so other people talking nearby aren't learned.
+                    if (enroll && soundsLikeUltron(try { JSONObject(json ?: "{}").optString("text") } catch (_: Exception) { "" }))
+                        spkVector(json)?.let { addVoiceSample(this, it) }
+                }
                 state = "command"
                 speech = SpeechService(rec, 16000f).also {
                     it.startListening(object : RecognitionListener {

@@ -44,7 +44,8 @@ class UltronAccess : AccessibilityService() {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    override fun onServiceConnected() { instance = this }
+    override fun onServiceConnected() { instance = this; android.util.Log.i("UltronAccess", "helper connected") }
+    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onDestroy() { instance = null; hideBubble(); super.onDestroy() }
     override fun onInterrupt() { }
 
@@ -239,6 +240,11 @@ class UltronAccess : AccessibilityService() {
     private fun grammarOn(): Boolean = getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("grammar", true) && !Power.off(this)
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
+        // Never let one odd event crash the helper (Android would switch it off and show "not working").
+        try { handle(e) } catch (x: Exception) { android.util.Log.w("UltronAccess", "event", x) }
+    }
+
+    private fun handle(e: AccessibilityEvent?) {
         e ?: return
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) { if (e.packageName?.toString() != packageName) hideBubble(); return }
         if (e.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED || !grammarOn() || Agent.running) return
