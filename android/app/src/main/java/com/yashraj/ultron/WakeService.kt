@@ -311,15 +311,33 @@ class WakeService : Service() {
      * Low-heat wake word: the microphone is read in 100 ms chunks and the recognizer only runs while
      * someone is actually speaking (plus a short pre-roll), so a quiet room costs almost no CPU.
      */
-    private fun listen() {
+    // ---- barge-in: while Ultron speaks, "Ultron" interrupts it ----
+    @Volatile private var barge = false
+    /** Set by the app: called when the owner says "Ultron" while Ultron is talking. */
+    @Volatile var onBarge: (() -> Unit)? = null
+
+    fun bargeStart() {
+        main.post {
+            if (model == null || barge) return@post
+            stopLoop(); speech?.stop(); speech?.shutdown(); speech = null
+            barge = true
+            listen(true)
+        }
+    }
+    fun bargeStop() {
+        main.post { if (barge) { barge = false; stopLoop() } }
+    }
+
+    private fun listen(interrupt: Boolean = false) {
         val m = model ?: return
-        if (running || speech != null || conversation || !allowed()) return
+        if (running || speech != null) return
+        if (!interrupt && (conversation || !allowed())) return
         running = true
         val list = (learned(this) + DEFAULT_PHRASES).map { it.lowercase().trim() }.filter { it.isNotBlank() }.distinct()
         phrases = list.toSet()
         val grammar = org.json.JSONArray(list + "[unk]").toString()
         try { if (!cpu.isHeld) cpu.acquire() } catch (_: Exception) { }
-        state = "listening"; update("Say \"Ultron\" anytime")
+        if (!interrupt) { state = "listening"; update("Say \"Ultron\" anytime") }
         loop = thread(name = "ultron-wake") {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val rate = 16000; val chunk = 1600
@@ -331,9 +349,11 @@ class WakeService : Service() {
                 if (sm != null && voiceIdOn(this) && voiceprint(this) != null) rec.setSpeakerModel(sm)
                 val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 @Suppress("MissingPermission")
-                ar = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(min, chunk * 2 * 4))
+                // While Ultron talks, use the call-style mic with echo cancelling so its own voice is filtered out.
+                ar = AudioRecord(if (interrupt) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, chunk * 2 * 4))
                 if (ar.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("microphone busy")
+                if (interrupt) try { android.media.audiofx.AcousticEchoCanceler.create(ar.audioSessionId)?.enabled = true } catch (_: Exception) { }
                 ar.startRecording()
                 val buf = ShortArray(chunk)
                 val pre = ArrayDeque<ShortArray>()
@@ -346,7 +366,7 @@ class WakeService : Service() {
                     for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
                     val rms = Math.sqrt(sum / n)
                     noise = (if (rms < noise) noise * 0.85 + rms * 0.15 else noise * 0.997 + rms * 0.003).coerceIn(20.0, 1500.0) // slow noise floor
-                    if (rms > maxOf(noise * 1.8, 55.0)) { // adaptive: ignores steady background noise, still hears you across the room
+                    if (rms > (if (interrupt) maxOf(noise * 2.4, 110.0) else maxOf(noise * 1.8, 55.0))) { // adaptive: ignores steady background noise, still hears you across the room
                         if (hot == 0) { for (p in pre) rec.acceptWaveForm(p, p.size); pre.clear() }
                         hot = 12 // keep listening 1.2 s after the last loud sound
                     }
@@ -366,7 +386,7 @@ class WakeService : Service() {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "wake loop stopped", e)
-                if (running) { state = "error: microphone busy"; update("Microphone busy — will retry"); main.postDelayed(autoResume, 8000) }
+                if (running && !interrupt) { state = "error: microphone busy"; update("Microphone busy — will retry"); main.postDelayed(autoResume, 8000) }
             } finally {
                 running = false
                 try { ar?.stop() } catch (_: Exception) { }
@@ -487,6 +507,16 @@ class WakeService : Service() {
             val need = when (getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("voiceStrict", "normal")) { "relaxed" -> 0.30; "strict" -> 0.52; else -> 0.42 }
             heard = ("voice ${"%.2f".format(sim)}${if (sim < need) " ✗ not you" else " ✓"} | " + heard).take(160)
             if (sim < need) return // someone else said "Ultron"
+        }
+        if (barge) {
+            if (print != null && v == null) return // too short to check the voice: don't let Ultron interrupt itself
+            // Interrupting: without a trained voice, only a clear "Ultron" counts (not single look-alike words).
+            if (print == null && !Regex("ultra on|hey ultra|ultron|alter on|all tron").containsMatchIn(heard.substringBefore("|").lowercase()) &&
+                !Regex("ultra on|hey ultra|ultron|alter on|all tron").containsMatchIn(json?.lowercase() ?: "")) return
+            lastWake = now
+            heard = ("interrupt ✓ | " + heard).take(160)
+            main.post { onBarge?.invoke() }
+            return
         }
         lastWake = now
         woke()

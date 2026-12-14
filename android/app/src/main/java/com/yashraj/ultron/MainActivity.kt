@@ -330,7 +330,17 @@ class MainActivity : Activity() {
         @JavascriptInterface fun listen(lang: String) { main.post { this@MainActivity.listen(lang) } }
         @JavascriptInterface fun stopListen() { main.post { stopAllListening() } }
         // While Ultron talks the wake word pauses; it resumes only when the page says the conversation is over (idle()).
-        @JavascriptInterface fun speaking(on: Boolean) { if (on) WakeService.instance?.pauseWake() }
+        @JavascriptInterface fun speaking(on: Boolean) {
+            val w = WakeService.instance ?: return
+            if (on) {
+                w.pauseWake()
+                if (prefs.getBoolean("bargeIn", true)) {
+                    w.onBarge = { js("window.__ultronBarge && window.__ultronBarge()") }
+                    w.bargeStart() // say "Ultron" to interrupt
+                }
+            } else w.bargeStop()
+        }
+        @JavascriptInterface fun setBargeIn(on: Boolean) { prefs.edit().putBoolean("bargeIn", on).apply() }
         /** The page calls this when a conversation is over: wake word listens again. */
         @JavascriptInterface fun idle() {
             main.post { unmuteEarcons() }

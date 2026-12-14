@@ -236,6 +236,17 @@ assert.equal(guard({ action: "type", id: 2, text: "123456" }, [{ id: 2, hint: "E
 script = [call({ name: "phone_agent", args: { goal: "Order a chicken burger on Swiggy" } }), text("On it, Sir.")];
 r = await run(chat, { message: "order me a chicken burger", phone: { app: true } });
 assert.equal(r.body.actions[0].agent, "Order a chicken burger on Swiggy");
+// self-learning: durable facts about him from a conversation; secrets never stored
+const learn = (await import("../lib/routes/learn.js")).default;
+script = [text('{"add":["He mixes Marathi and English; \'Aai\' means his mother","He prefers very short answers","His UPI PIN is 4455"],"remove":[]}')];
+r = await run(learn, { history: [{ role: "user", text: "Aai la phone kar" }, { role: "model", text: "Calling Aai." }, { role: "user", text: "keep it short yaar" }] });
+assert.equal(r.body.added.length, 2);
+script = [text("Okay.")];
+await run(chat, { message: "hello", prefs: { lang: "auto" } });
+last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-1).opts.body);
+assert.match(last.systemInstruction.parts[0].text, /Aai' means his mother/);
+assert.match(last.systemInstruction.parts[0].text, /same language and mix he uses/);
+assert.doesNotMatch(last.systemInstruction.parts[0].text, /4455/);
 // Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup
 script = [{ status: 503, msg: "overloaded" }, { status: 503, msg: "overloaded" }, { status: 429, msg: "Resource exhausted, retry in 20s" }, text("Back again, sir.")];
 let t1 = Date.now();

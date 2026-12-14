@@ -10,7 +10,7 @@ const DEFAULTS = {
   speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
   cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
   wake: "ultron, hey ultron", follow: 60, autoHF: false, greet: true, voiceConfirm: true,
-  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule", grammar: true,
+  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule", grammar: true, learn: true, bargeIn: true,
 };
 const ACCENTS = {
   cyan: ["0 224 255", "122 92 255", "Arc"], red: ["255 45 85", "255 140 40", "Ultron"], violet: ["168 110 255", "60 140 255", "Nebula"],
@@ -20,6 +20,7 @@ const prefs = (() => {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("ultron_prefs") || "{}") }; } catch { return { ...DEFAULTS }; }
 })();
 prefs.follow = Math.max(60, Number(prefs.follow) || 60);
+if (!prefs.langV2) { prefs.lang = "auto"; prefs.langV2 = true; try { localStorage.setItem("ultron_prefs", JSON.stringify(prefs)); } catch { /* private mode */ } } // replies match how he talks
 const savePrefs = () => localStorage.setItem("ultron_prefs", JSON.stringify(prefs));
 const store = {
   get pw() { return localStorage.getItem("ultron_pw") || ""; },
@@ -685,8 +686,15 @@ let nativeTurn = false;
 const awake = () => Date.now() < awakeUntil;
 function touch() { awakeUntil = Date.now() + Math.max(60, Number(prefs.follow) || 60) * 1000; }
 function wakeSession() { const was = awake(); touch(); NATIVE?.keepOn?.(true); return was; }
+let saidSinceLearn = 0;
+function learnFromChat() {
+  if (!prefs.learn || !store.pw || !navigator.onLine || saidSinceLearn < 2) return; // nothing much said
+  const n = Math.min(16, saidSinceLearn * 2 + 2); saidSinceLearn = 0;
+  api("/api/learn", { history: store.history.slice(-n) }).then((r) => { if (r?.added?.length) logEvent(`learned: ${r.added.join(" · ").slice(0, 80)}`); }).catch(() => {});
+}
 function sleepSession(silent = false) {
   if (translator) stopTranslator();
+  if (awakeUntil) learnFromChat();
   awakeUntil = 0; nativeTurn = false;
   NATIVE?.keepOn?.(false);
   if (!silent) chime("sleep");
@@ -739,7 +747,7 @@ async function ask(text) {
     if (NATIVE) { sleepSession(true); NATIVE.idle(); }
     return;
   }
-  lastAsk = { text: text.toLowerCase(), at: Date.now() };
+  lastAsk = { text: text.toLowerCase(), at: Date.now() }; saidSinceLearn++;
   if (pending && prefs.voiceConfirm && YES.test(text)) return decide(true);
   if (pending && NO.test(text)) return decide(false);
   if (pending) decide(false, true);
@@ -967,7 +975,7 @@ $$("[data-pref]").forEach((el) => {
   el.addEventListener(el.type === "range" || el.tagName === "INPUT" && el.type !== "checkbox" ? "input" : "change", () => {
     prefs[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     savePrefs(); applyTheme(); syncLabels(); updateHF();
-    if (["tVoice", "depth", "tRate", "title", "grammar"].includes(k)) syncNative();
+    if (["tVoice", "depth", "tRate", "title", "grammar", "bargeIn"].includes(k)) syncNative();
     if (["tVoice", "depth", "tRate", "title", "cloudVoice"].includes(k)) { clearTimeout(prefetchVoice.t); prefetchVoice.t = setTimeout(prefetchVoice, 2500); }
   });
 });
@@ -1111,6 +1119,13 @@ if (NATIVE) {
   };
   window.__ultronStatus = () => renderNative();
   // A phone call is ringing: Ultron stops talking/listening at once (the call announcement takes over).
+  // "Ultron" said while Ultron was talking: stop and listen.
+  window.__ultronBarge = () => {
+    if (!speaking) return;
+    stopSpeaking(); chime("wake"); buzz(20); logEvent("interrupted by voice");
+    wakeSession(); setState("listening", "LISTENING", "Go ahead…");
+    listenSoon(250);
+  };
   window.__ultronCall = (state) => {
     logEvent(`call: ${state}`);
     if (state === "ringing") { stopSpeaking(); stopListening(); typing(false); if (awake()) sleepSession(true); }
@@ -1246,6 +1261,7 @@ function syncNative() {
   if (!NATIVE) return;
   NATIVE.setAuth?.(store.pw);
   NATIVE.setGrammar?.(Boolean(prefs.grammar));
+  NATIVE.setBargeIn?.(Boolean(prefs.bargeIn));
   NATIVE.setVoice?.(prefs.tVoice, Number(prefs.depth) || -12, Number(prefs.tRate) || -6, prefs.title || "Sir");
 }
 if (NATIVE) {

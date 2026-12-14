@@ -43,6 +43,10 @@
     {
       "source": "/api/agent",
       "destination": "/api/ai?fn=agent"
+    },
+    {
+      "source": "/api/learn",
+      "destination": "/api/ai?fn=learn"
     }
   ]
 }

@@ -347,6 +347,7 @@ const STYLE = {
   detailed: "Give fuller answers (up to 6 sentences) when the question needs it.",
 };
 const LANG = {
+  auto: "Reply in the same language and mix he uses (English, Hinglish, Hindi or Marathi), using his own words and phrases where natural.",
   english: "Reply in English.",
   hinglish: "Reply in Hinglish (Hindi words in Roman script mixed with English), like a friendly Indian assistant.",
   hindi: "Reply in simple Hindi (Devanagari).",
@@ -365,6 +366,7 @@ async function systemPrompt(prefs = cleanPrefs()) {
   try { rows = await memList(); } catch { /* memory offline: carry on */ }
   const rules = rows.filter((r) => r.kind === "rule").map((r) => `- ${r.text}`).join("\n");
   const notes = rows.filter((r) => r.kind === "note").slice(-40).map((r) => `- ${r.text}`).join("\n");
+  const learned = rows.filter((r) => r.kind === "learned").slice(-60).map((r) => `- ${r.text}`).join("\n");
   const contacts = rows.filter((r) => r.kind === "contact").map((r) => r.text).join(", ");
   let about = ""; try { about = String((await kvGet("about_me")) || "").trim(); } catch { /* offline */ }
   const now = new Date().toLocaleString("en-IN", { timeZone: env("TIMEZONE", "Asia/Kolkata"), dateStyle: "full", timeStyle: "short" });
@@ -379,7 +381,7 @@ In the Ultron Android app you can open any installed app (open_app), call or Wha
 For tasks inside apps (order food, groceries, cab, track an order) use phone_agent with a clear goal (dish/item, restaurant or app if he said). It reads options and prices to him and asks before ordering; never say you can't order.
 Job hunting (LinkedIn, Naukri, Apna): you never post, apply, message recruiters or edit his profiles. Use job_search for recent openings. For profile updates, compare his About-me profile (and look_screen if his profile is open) with what recruiters ask for, give a short numbered checklist, and only after he approves call open_profile so he makes the edits himself.
 When he tells you lasting facts about himself, save them with update_about_me.
-${about ? `About him (his profile — use it to personalise everything):\n${clip(about, 2500)}\n` : ""}${rules ? `His standing rules (he taught you these):\n${rules}\n` : ""}${notes ? `Things he asked you to remember:\n${notes}\n` : ""}${contacts ? `Saved contacts: ${contacts}\n` : ""}`;
+${about ? `About him (his profile — use it to personalise everything):\n${clip(about, 2500)}\n` : ""}${learned ? `What you've learned about him from past conversations (how he talks, his opinions and preferences — follow these naturally, don't recite them):\n${learned}\n` : ""}${rules ? `His standing rules (he taught you these):\n${rules}\n` : ""}${notes ? `Things he asked you to remember:\n${notes}\n` : ""}${contacts ? `Saved contacts: ${contacts}\n` : ""}`;
 }
 
 // history: [{role:"user"|"model", text}] (recent turns from the app), message: newest user text.
