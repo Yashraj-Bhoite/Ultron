@@ -68,6 +68,7 @@ class UltronAccess : AccessibilityService() {
 
     /** Called when "Ultron" is heard / the assistant opens, before Ultron covers the screen. */
     fun snapshot() {
+        if (Power.off(this)) return
         val pm = getSystemService(PowerManager::class.java)
         if (pm?.isInteractive != true) { shot = null; return }
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
@@ -143,6 +144,17 @@ class UltronAccess : AccessibilityService() {
     }
 
     private fun node(id: Int) = nodes.getOrNull(id)
+
+    /** Tap the first visible button whose text/description matches (e.g. Pixel's "Screen call"). */
+    fun tapLabel(label: Regex): Boolean {
+        val scr = readScreen(); val a = scr.optJSONArray("nodes") ?: return false
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            val t = (o.optString("text") + " " + o.optString("desc")).trim()
+            if (t.isNotBlank() && label.containsMatchIn(t) && tap(o.optInt("id"))) return true
+        }
+        return false
+    }
 
     fun tap(id: Int): Boolean {
         var x = node(id) ?: return false
@@ -224,7 +236,7 @@ class UltronAccess : AccessibilityService() {
     private var lastChecked = ""
     private var target: AccessibilityNodeInfo? = null
 
-    private fun grammarOn(): Boolean = getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("grammar", true)
+    private fun grammarOn(): Boolean = getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("grammar", true) && !Power.off(this)
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         e ?: return

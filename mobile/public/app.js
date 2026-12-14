@@ -10,7 +10,7 @@ const DEFAULTS = {
   speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
   cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
   wake: "ultron, hey ultron", follow: 60, autoHF: false, greet: true, voiceConfirm: true,
-  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule", grammar: true, learn: true, bargeIn: true,
+  style: "balanced", lang: "english", brain: "auto", context: 12, memKind: "rule", grammar: true, learn: true, bargeIn: true, liveMode: true, liveVoice: "Charon", killed: false,
 };
 const ACCENTS = {
   cyan: ["0 224 255", "122 92 255", "Arc"], red: ["255 45 85", "255 140 40", "Ultron"], violet: ["168 110 255", "60 140 255", "Nebula"],
@@ -327,6 +327,211 @@ async function lookFlow(question) {
   if (awake()) { touch(); if (NATIVE) listenSoon(); }
 }
 $("camClose")?.addEventListener("click", () => { $("cam").hidden = true; });
+
+
+// ---------------- kill switch ----------------
+const isKilled = () => (NATIVE?.killed ? Boolean(NATIVE.killed()) : Boolean(prefs.killed));
+function applyKilled(off) {
+  document.body.classList.toggle("killed", off);
+  $("killBtn")?.setAttribute("aria-label", off ? "Turn Ultron on" : "Turn Ultron off");
+  if (off) {
+    stopLive(true); stopSpeaking(); stopListening(); clearTimeout(listenTimer);
+    if (awakeUntil) sleepSession(true);
+    busy = false; typing(false); setState("idle", "OFF", "Ultron is off");
+  } else { setState("idle", "STANDBY", ""); idleState(); }
+}
+function setKilled(off) {
+  prefs.killed = off; savePrefs();
+  NATIVE?.kill?.(off);
+  applyKilled(off); buzz(off ? 40 : 15); toast(off ? "Ultron is OFF — not listening, not replying" : "Ultron is ON");
+}
+$("killBtn")?.addEventListener("click", () => setKilled(!isKilled()));
+window.__ultronPower = (off) => { prefs.killed = off; savePrefs(); applyKilled(off); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden && NATIVE?.killed) applyKilled(isKilled()); });
+
+// ---------------- Live voice (real-time, human-like) ----------------
+const live = { on: false, ws: null, mic: null, pctx: null, out: null, srcs: [], next: 0, said: "", reply: "", userEl: null, botEl: null, last: 0, pendingId: "", tried: [] };
+const MIC_WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=1280){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.port.postMessage(o,[o.buffer]);this.b=[];this.n=0}}return true}}registerProcessor('ultron-mic',P)`;
+const b64of = (buf) => { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const liveWanted = () => prefs.liveMode && "WebSocket" in window && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode;
+
+async function startLive() {
+  if (live.on || isKilled()) return false;
+  live.on = true; live.tried = []; live.last = Date.now();
+  document.body.classList.add("live");
+  NATIVE?.liveMode?.(true); NATIVE?.keepOn?.(true);
+  wakeSession(); setState("thinking", "CONNECTING", "Live voice…");
+  try {
+    await liveMic();           // mic first (permission prompt, if any)
+    await liveConnect();
+    chime("wake"); buzz(15);
+    setState("listening", "LIVE", "Talk naturally — I'm listening");
+    logEvent("live: connected");
+    return true;
+  } catch (e) {
+    logEvent(`live failed: ${String(e.message).slice(0, 80)}`);
+    stopLive(true);
+    return false;
+  }
+}
+
+async function liveConnect() {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cfg = await api("/api/live", { prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title, liveVoice: prefs.liveVoice }, skip: live.tried });
+    if (cfg.error) throw new Error(cfg.error);
+    const model = (cfg.models || [])[0];
+    if (!model) throw new Error("No live voice model available");
+    live.tried.push(model);
+    const ok = await new Promise((res) => {
+      const ws = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(cfg.token)}`);
+      let settled = false;
+      const t = setTimeout(() => { if (!settled) { settled = true; try { ws.close(); } catch { /* closed */ } res(false); } }, 8000);
+      ws.onopen = () => ws.send(JSON.stringify({ setup: {
+        model: `models/${model}`,
+        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice || "Charon" } } } },
+        systemInstruction: { parts: [{ text: cfg.system }] },
+        tools: [{ functionDeclarations: cfg.tools }],
+        inputAudioTranscription: {}, outputAudioTranscription: {},
+      } }));
+      ws.onmessage = async (ev) => {
+        let msg; try { msg = JSON.parse(typeof ev.data === "string" ? ev.data : await ev.data.text()); } catch { return; }
+        if (msg.setupComplete && !settled) { settled = true; clearTimeout(t); res(true); return; }
+        liveMessage(msg);
+      };
+      ws.onclose = (e) => {
+        if (!settled) { settled = true; clearTimeout(t); logEvent(`live ${model}: closed ${e.code} ${String(e.reason).slice(0, 60)}`); res(false); return; }
+        if (live.ws === ws && live.on) { logEvent(`live ended ${e.code}`); stopLive(); }
+      };
+      live.ws = ws;
+    });
+    if (ok) { diag.model = `${model} (live)`; return; }
+  }
+  throw new Error("Live voice couldn't connect");
+}
+
+async function liveMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: "text/javascript" })));
+  const src = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, "ultron-mic");
+  node.port.onmessage = (e) => {
+    const f = e.data, ws = live.ws;
+    let sum = 0; const i16 = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); i16[i] = v * 0x7fff; sum += v * v; }
+    if (Math.sqrt(sum / f.length) > 0.03) live.last = Date.now();
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64of(i16.buffer), mimeType: "audio/pcm;rate=16000" } } }));
+  };
+  src.connect(node);
+  live.mic = { stream, ctx };
+}
+
+function livePlay(b64) {
+  const ctx = live.pctx ||= new AudioContext({ sampleRate: 24000 });
+  if (ctx.state === "suspended") ctx.resume().catch(() => {});
+  if (!live.out) { live.out = ctx.createGain(); live.out.gain.value = 1.1; live.out.connect(ctx.destination); }
+  const bin = atob(b64), n = bin.length >> 1, f = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); if (v >= 32768) v -= 65536; f[i] = v / 32768; }
+  const buf = ctx.createBuffer(1, n, 24000); buf.copyToChannel(f, 0);
+  const s = ctx.createBufferSource(); s.buffer = buf; s.connect(live.out);
+  const at = Math.max(ctx.currentTime + 0.03, live.next); s.start(at); live.next = at + buf.duration;
+  live.srcs.push(s); live.last = Date.now(); if (awake()) touch();
+  if (R.state !== "speaking") setState("speaking", "LIVE");
+  s.onended = () => { live.srcs = live.srcs.filter((x) => x !== s); if (!live.srcs.length && live.on) setState("listening", "LIVE", live.said || "Listening…"); };
+}
+function liveHush() { for (const s of live.srcs) { try { s.stop(); } catch { /* ended */ } } live.srcs = []; live.next = 0; }
+
+function liveBubble(role, text) {
+  const key = role === "user" ? "userEl" : "botEl";
+  if (!live[key]) { add(role, ""); live[key] = $("feed").lastElementChild; }
+  live[key].textContent = text; $("feed").scrollTop = $("feed").scrollHeight;
+}
+
+function liveMessage(msg) {
+  const sc = msg.serverContent;
+  if (sc) {
+    if (sc.interrupted) { liveHush(); logEvent("live: you cut in"); }
+    if (sc.inputTranscription?.text) { live.said += sc.inputTranscription.text; liveBubble("user", live.said.trim()); live.last = Date.now(); }
+    if (sc.outputTranscription?.text) { live.reply += sc.outputTranscription.text; liveBubble("model", live.reply.trim()); }
+    for (const p of sc.modelTurn?.parts || []) if (p.inlineData?.data && /audio/.test(p.inlineData.mimeType || "audio")) livePlay(p.inlineData.data);
+    if (sc.turnComplete || sc.interrupted) {
+      if (live.said.trim() || live.reply.trim()) {
+        store.history = [...store.history, { role: "user", text: live.said.trim() || "…" }, { role: "model", text: live.reply.trim() || "…" }];
+        if (live.said.trim()) saidSinceLearn++;
+      }
+      live.said = ""; live.reply = ""; live.userEl = null; live.botEl = null;
+      if (awake()) touch();
+    }
+  }
+  if (msg.toolCall?.functionCalls?.length) liveTools(msg.toolCall.functionCalls);
+}
+
+function livePhone(name) {
+  if (!NATIVE) return null;
+  const phone = { app: true };
+  if (name === "phone_notifications" || name === "reply_message") { try { phone.notifications = JSON.parse(NATIVE.notifications(1440)); } catch { phone.notifications = null; } }
+  if ((name === "my_location" || name === "find_nearby") && NATIVE.location) {
+    const raw = String(NATIVE.location() || "");
+    phone.location = raw.startsWith("!") ? { error: raw.slice(1) } : (() => { try { return JSON.parse(raw); } catch { return { error: "nofix" }; } })();
+  }
+  return phone;
+}
+
+async function liveTools(calls) {
+  const responses = [];
+  for (const fc of calls) {
+    let result;
+    try {
+      if (fc.name === "confirm_pending") {
+        if (!live.pendingId) result = "Nothing is waiting for approval.";
+        else {
+          const r = await api("/api/confirm", { id: live.pendingId, ok: Boolean(fc.args?.ok) });
+          live.pendingId = ""; $("confirm").hidden = true;
+          result = typeof r.reply === "string" ? r.reply : "Done.";
+          (r.actions || []).forEach(liveAction);
+        }
+      } else {
+        const out = await api("/api/tool", { name: fc.name, args: fc.args || {}, said: live.said, phone: livePhone(fc.name) });
+        result = out.result;
+        if (out.confirm) { live.pendingId = out.confirm.id; $("confirmText").textContent = out.confirm.summary; $("confirm").hidden = false; }
+        (out.actions || []).forEach(liveAction);
+      }
+    } catch (e) { result = `Error: ${e.message}`; }
+    responses.push({ id: fc.id, name: fc.name, response: { result } });
+    logEvent(`live tool: ${fc.name}`);
+  }
+  if (live.ws?.readyState === 1) live.ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+}
+function liveAction(a) {
+  // These need the microphone, camera or screen: leave live mode first, then hand over.
+  if (a.agent || a.song || a.camera || a.translate || a.screen) { setTimeout(() => { stopLive(true); setTimeout(() => runAction(a), 400); }, 2500); return; }
+  runAction({ ...a, leave: false });
+}
+
+// Approve / Cancel tapped on the card during a live conversation: tell Gemini what he chose.
+async function liveCard(ok) {
+  const id = live.pendingId; live.pendingId = ""; $("confirm").hidden = true;
+  try {
+    const r = await api("/api/confirm", { id, ok });
+    (r.actions || []).forEach(liveAction);
+    if (live.ws?.readyState === 1) live.ws.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: `(He tapped ${ok ? "Approve" : "Cancel"} on the card. Result: ${typeof r.reply === "string" ? r.reply : "done"}. Tell him in a few words.)` }] }], turnComplete: true } }));
+  } catch (e) { toast(e.message); }
+}
+function stopLive(quiet = false) {
+  if (!live.on && !live.ws && !live.mic) return;
+  live.on = false;
+  try { live.ws?.close(); } catch { /* closed */ }
+  live.ws = null;
+  liveHush();
+  if (live.mic) { live.mic.stream.getTracks().forEach((t) => t.stop()); live.mic.ctx.close().catch(() => {}); live.mic = null; }
+  document.body.classList.remove("live");
+  NATIVE?.liveMode?.(false);
+  if (!quiet) { sleepSession(); }
+}
+setInterval(() => {
+  if (!live.on) return;
+  const idleFor = Date.now() - live.last;
+  if (!live.srcs.length && idleFor > Math.max(60, Number(prefs.follow) || 60) * 1000) { logEvent("live: quiet for a minute"); stopLive(); }
+}, 2000);
 
 // ---------------- your screen ----------------
 async function screenFlow(question) {
@@ -695,6 +900,7 @@ function learnFromChat() {
 function sleepSession(silent = false) {
   if (translator) stopTranslator();
   if (awakeUntil) learnFromChat();
+  if (live.on) { stopLive(true); }
   awakeUntil = 0; nativeTurn = false;
   NATIVE?.keepOn?.(false);
   if (!silent) chime("sleep");
@@ -747,6 +953,7 @@ async function ask(text) {
     if (NATIVE) { sleepSession(true); NATIVE.idle(); }
     return;
   }
+  if (isKilled()) { toast("Ultron is off — tap ⏻ to turn it on"); return; }
   lastAsk = { text: text.toLowerCase(), at: Date.now() }; saidSinceLearn++;
   if (pending && prefs.voiceConfirm && YES.test(text)) return decide(true);
   if (pending && NO.test(text)) return decide(false);
@@ -816,8 +1023,8 @@ async function decide(ok, silent = false) {
   } catch (e) { add("model", e.message, { err: true }); }
   if (!silent && awake() && NATIVE) { touch(); listenSoon(); }
 }
-$("confirmYes").onclick = () => decide(true);
-$("confirmNo").onclick = () => decide(false);
+$("confirmYes").onclick = () => (live.pendingId ? liveCard(true) : decide(true));
+$("confirmNo").onclick = () => (live.pendingId ? liveCard(false) : decide(false));
 
 // ---------------- speech in ----------------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -925,8 +1132,11 @@ $("hfBtn").onclick = () => {
   if (handsFree) { awakeUntil = 0; chime("listen"); resumeHandsFree(); } else { stopListening(); sleepSession(true); }
   idleState();
 };
-function tapTalk() {
+async function tapTalk() {
+  if (isKilled()) { toast("Ultron is off — tap ⏻ to turn it on"); return; }
+  if (live.on) { stopLive(); return; } // tap again to end a live conversation
   if (speaking) { stopSpeaking(); return; }
+  if (liveWanted() && !busy && store.pw && navigator.onLine && await startLive()) return;
   if (busy) return;
   stopListening(); chime("listen"); buzz(10);
   wakeSession(); warmUp();
@@ -1104,8 +1314,14 @@ if (NATIVE) {
   };
   window.__ultronListening = () => setState("listening", "LISTENING");
   window.__ultronLevel = (rms) => { R.pulse = Math.max(R.pulse, Math.min(1, (rms + 2) / 10)); };
-  window.__ultronWake = () => {
+  window.__ultronWake = async () => {
+    if (isKilled()) return;
     logEvent(`wake word${NATIVE.isLocked?.() ? " (locked)" : ""}`);
+    if (live.on) { live.last = Date.now(); return; }
+    if (liveWanted() && !busy && store.pw && navigator.onLine) {
+      if (speaking) stopSpeaking();
+      if (await startLive()) return; // instant human-like mode; falls back to normal below if it can't connect
+    }
     if (busy) { wakeSession(); return; } // already answering: just keep the session open
     const already = awake();
     if (speaking) stopSpeaking();
@@ -1247,6 +1463,7 @@ $$("#voiceStrictSeg button").forEach((b) => (b.onclick = () => { NATIVE?.setVoic
 $("voiceReset")?.addEventListener("click", () => { NATIVE?.clearVoice?.(); renderVoiceId(); toast("Voice forgotten — tap Teach Ultron my voice"); });
 
 // ---------------- start ----------------
+if (isKilled()) applyKilled(true);
 applyTheme(); syncLabels(); updateHF(); idleState();
 for (const h of store.history.slice(-12)) add(h.role, h.text);
 if (!store.pw) openSettings("general"); else refreshStatus();

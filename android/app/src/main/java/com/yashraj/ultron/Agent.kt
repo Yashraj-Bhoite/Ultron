@@ -39,6 +39,7 @@ object Agent {
     fun start(ctx: Context, goal: String) {
         val svc = UltronAccess.instance
         if (svc == null) { say(ctx, "To use apps for you I need the Screen and typing helper switched on. Open Ultron settings and tap Fix next to it.") {}; return }
+        if (Power.off(ctx)) return
         if (running) { say(ctx, "I'm already working on something. Tap stop first.") {}; return }
         running = true; stop = false
         WakeService.instance?.pauseWake(10 * 60_000)

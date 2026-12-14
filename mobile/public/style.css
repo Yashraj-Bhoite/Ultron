@@ -269,3 +269,13 @@ body.native .confirm { backdrop-filter: none; }
 .cam-close{position:absolute;top:calc(env(safe-area-inset-top) + 14px);right:16px;width:44px;height:44px;border-radius:50%;border:1px solid #fff4;background:#0008;color:#fff;font-size:18px}
 body.translating #stateLabel{color:#ffd36b}
 body.native .toggle.app-only { display: flex; }
+
+/* ---- kill switch & live mode ---- */
+.icon-btn.power svg path { stroke: #ff6b6b; }
+body.killed .icon-btn.power { background: rgb(255 80 80 / .18); border-color: #ff6b6b; }
+body.killed .icon-btn.power svg path { stroke: #ff9b9b; }
+body.killed .hero, body.killed #feed, body.killed .dock { opacity: .35; filter: grayscale(1); pointer-events: none; }
+body.killed .hero { pointer-events: none; }
+body.killed::after { content: "ULTRON IS OFF · tap ⏻ to turn on"; position: fixed; left: 50%; top: 46%; transform: translate(-50%, -50%);
+  font: 600 14px/1.4 var(--mono, monospace); letter-spacing: .18em; color: #ff9b9b; text-align: center; pointer-events: none; }
+body.live #stateLabel { color: #7dffb0; }

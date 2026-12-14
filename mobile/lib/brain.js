@@ -404,6 +404,25 @@ async function placeName(lat, lon) {
   } catch { return { address: "unknown (map lookup failed)" }; }
 }
 
+/** Live (real-time voice) mode: the same instructions and tools, but spoken by Gemini's native-audio voice. */
+export async function liveSetup(prefsIn = {}) {
+  const prefs = cleanPrefs(prefsIn);
+  const system = (await systemPrompt(prefs)) + `
+LIVE VOICE MODE: you are talking in real time, like a phone call. Answer instantly and briefly like a calm, confident human assistant (one or two sentences unless he asks for more). He may interrupt you; stop and listen. If a tool prepares something that needs approval, ask him in one line; when he answers, call confirm_pending with ok true or false. Never read out IDs or JSON.`;
+  const tools = [...TOOLS.filter((t) => t.name !== "identify_song"),
+    { name: "confirm_pending", description: "He answered your approval question (send / post / delete / SMS / reply): ok=true for yes, false for no.",
+      parameters: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } }];
+  return { system, tools };
+}
+
+/** One tool call from Live mode. Returns the result for Gemini plus any phone actions / approval to show. */
+export async function liveTool(name, args = {}, said = "", phone = null) {
+  const ctx = { said: String(said || ""), actions: [], pending: null, used: [name], phone };
+  let result;
+  try { result = await runTool(name, args, ctx); } catch (e) { result = `Error: ${clip(e.message, 300)}`; }
+  return { result, actions: ctx.actions, confirm: ctx.pending };
+}
+
 export async function chat(message, history = [], prefsIn = {}, phone = null) {
   const prefs = cleanPrefs(prefsIn);
   const started = Date.now();

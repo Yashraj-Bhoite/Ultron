@@ -7,9 +7,10 @@ import models from "../lib/routes/models.js";
 import grammar from "../lib/routes/grammar.js";
 import agent from "../lib/routes/agent.js";
 import learn from "../lib/routes/learn.js";
+import { live, tool } from "../lib/routes/live.js";
 
 export const config = { maxDuration: 60 };
-const ROUTES = { vision, translate, models, grammar, agent, learn };
+const ROUTES = { vision, translate, models, grammar, agent, learn, live, tool };
 
 export default async function handler(req, res) {
   const u = new URL(req.url || "/", "http://x");

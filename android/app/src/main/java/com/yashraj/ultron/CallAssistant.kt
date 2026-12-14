@@ -34,13 +34,13 @@ object CallAssistant {
         "com.samsung.android.incallui", "com.android.incallui",
     )
     // Small offline vocabulary for call commands: fast and accurate, works while the phone rings.
-    private const val CALL_GRAMMAR = "[\"answer\", \"answer it\", \"answer the call\", \"accept\", \"pick up\", \"pick it up\", \"receive\", \"receive it\", \"yes\", \"okay\", \"decline\", \"reject\", \"cut\", \"cut it\", \"busy\", \"no\", \"ignore\", \"screen\", \"screen it\", \"who is it\", \"[unk]\"]"
+    private const val CALL_GRAMMAR = "[\"answer\", \"answer it\", \"answer the call\", \"accept\", \"pick up\", \"pick it up\", \"receive\", \"receive it\", \"yes\", \"okay\", \"decline\", \"reject\", \"cut\", \"cut it\", \"busy\", \"no\", \"ignore\", \"screen\", \"screen it\", \"screen the call\", \"who is it\", \"talk to them\", \"talk to him\", \"ask them\", \"find out\", \"[unk]\"]"
     // Clear multi-syllable words act at once (even mid-word); short ones (yes / no / cut) only when the phrase is complete.
-    private val STRONG = Regex("\\b(answer|accept|receive|pick( it)? up|decline|reject|ignore|screen|who is it)\\b", RegexOption.IGNORE_CASE)
+    private val STRONG = Regex("\\b(answer|accept|receive|pick( it)? up|decline|reject|ignore|screen|who is it|talk to|ask them|find out)\\b", RegexOption.IGNORE_CASE)
     private val WEAK = Regex("^(yes|okay|no|cut( it)?|busy)$", RegexOption.IGNORE_CASE)
     private val ANSWER = Regex("\\b(answer|accept|pick( it)? up|receive|attend|haan|uthao|utha lo|yes|okay|ok|connect)\\b", RegexOption.IGNORE_CASE)
     private val DECLINE = Regex("\\b(decline|reject|cut|busy|ignore|no|nahi|mat|later|disconnect)\\b", RegexOption.IGNORE_CASE)
-    private val SCREEN = Regex("\\b(screen|who is it|kaun|ask (him|her|them)|find out)\\b", RegexOption.IGNORE_CASE)
+    private val SCREEN = Regex("\\b(screen|who is it|kaun|ask (him|her|them)|find out|talk to (him|her|them))\\b", RegexOption.IGNORE_CASE)
 
     /** Last call events, shown in Ultron › Advanced › Diagnostics. */
     val events = ArrayDeque<String>()
@@ -61,7 +61,14 @@ object CallAssistant {
     private var ringMuted = false
     private var tries = 0
 
-    fun enabled(ctx: Context) = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("calls", true)
+    fun enabled(ctx: Context) = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("calls", true) && !Power.off(ctx)
+
+    /** Kill switch: stop talking/listening about the current call right away. */
+    fun silence(ctx: Context) {
+        screening = false
+        stopListening(); try { tts?.stop() } catch (_: Exception) { }
+        restoreRing(ctx); restoreVolume(ctx)
+    }
 
     fun init(ctx: Context) {
         if (tts != null) return
@@ -97,6 +104,58 @@ object CallAssistant {
         return true
     }
 
+    // ---- Pixel Call Screen: Google's Call Assist talks to the caller, Ultron reads it to you and taps your reply ----
+    @Volatile private var screening = false
+    private val UI_WORDS = Regex("^(answer|decline|screen call|screen|hang up|report( as)? spam|speaker|mute|keypad|more|end call|tap to|call assist|[0-9: ]+|.{0,3})$", RegexOption.IGNORE_CASE)
+    private const val SCREEN_GRAMMAR = "[\"answer\", \"answer it\", \"pick up\", \"decline\", \"hang up\", \"cut\", \"call back\", \"call you back\", \"i will call back\", \"tell me more\", \"is it urgent\", \"urgent\", \"spam\", \"report spam\", \"[unk]\"]"
+
+    private fun watchScreen(ctx: Context) {
+        screening = true
+        val seen = HashSet<String>()
+        UltronAccess.instance?.readScreen()?.optJSONArray("nodes")?.let { a -> for (i in 0 until a.length()) seen.add(a.getJSONObject(i).optString("text")) }
+        Thread {
+            var quiet = 0
+            while (screening && ringing != null && quiet < 40) {
+                Thread.sleep(2500)
+                val nodes = UltronAccess.instance?.readScreen()?.optJSONArray("nodes") ?: break
+                val fresh = (0 until nodes.length()).map { nodes.getJSONObject(it).optString("text").trim() }
+                    .filter { it.isNotBlank() && it !in seen && !UI_WORDS.matches(it) && it.length > 6 }
+                fresh.forEach { seen.add(it) }
+                if (fresh.isEmpty()) { quiet++; continue }
+                quiet = 0
+                val heard = fresh.joinToString(". ").take(300)
+                log("screen says: $heard")
+                val latch = java.util.concurrent.CountDownLatch(1)
+                main.post { say(ctx, "They said: $heard. Answer, decline, or I'll call you back?") { latch.countDown() } }
+                latch.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                if (!screening || ringing == null) break
+                val got = java.util.concurrent.CountDownLatch(1); var reply = ""
+                main.postDelayed({ WakeService.instance?.listenCommand(partial = { }, done = { t -> reply = if (t.startsWith("!")) "" else t; got.countDown() },
+                    grammar = SCREEN_GRAMMAR, timeoutMs = 8000) }, 350)
+                got.await(12, java.util.concurrent.TimeUnit.SECONDS)
+                if (reply.isNotBlank()) main.post { screenReply(ctx, reply) }
+            }
+            screening = false
+        }.start()
+    }
+
+    private fun screenReply(ctx: Context, said: String) {
+        val acc = UltronAccess.instance
+        val (label, what) = when {
+            Regex("call( you)? back|later", RegexOption.IGNORE_CASE).containsMatchIn(said) -> Regex("call you back|call back", RegexOption.IGNORE_CASE) to "Told them you'll call back."
+            Regex("more", RegexOption.IGNORE_CASE).containsMatchIn(said) -> Regex("tell me more|more", RegexOption.IGNORE_CASE) to "Asking for more."
+            Regex("urgent", RegexOption.IGNORE_CASE).containsMatchIn(said) -> Regex("urgent", RegexOption.IGNORE_CASE) to "Asking if it's urgent."
+            Regex("spam", RegexOption.IGNORE_CASE).containsMatchIn(said) -> Regex("spam", RegexOption.IGNORE_CASE) to "Reported as spam."
+            Regex("answer|pick", RegexOption.IGNORE_CASE).containsMatchIn(said) -> Regex("^answer$|answer", RegexOption.IGNORE_CASE) to ""
+            Regex("decline|hang|cut", RegexOption.IGNORE_CASE).containsMatchIn(said) -> Regex("hang up|decline|end call", RegexOption.IGNORE_CASE) to ""
+            else -> return
+        }
+        val ok = acc?.tapLabel(label) == true
+        log("screen reply \"$said\" → ${if (ok) "tapped" else "not found"}")
+        if (Regex("answer|pick|decline|hang|cut", RegexOption.IGNORE_CASE).containsMatchIn(said)) screening = false
+        if (what.isNotBlank()) say(ctx, if (ok) what else "I couldn't find that button.") {}
+    }
+
     private var lastName = ""
     private var lastAt = 0L
 
@@ -107,7 +166,7 @@ object CallAssistant {
     }
 
     private fun ended(ctx: Context) {
-        ringing = null; lastAt = 0L
+        ringing = null; lastAt = 0L; screening = false
         stopListening(); restoreRing(ctx); restoreVolume(ctx)
         notifyApp(ctx, "ended")
         WakeService.instance?.resumeWake()
@@ -208,7 +267,11 @@ object CallAssistant {
             }
             SCREEN.containsMatchIn(said) -> {
                 restoreRing(ctx)
-                say(ctx, "Tap Screen call, sir. Google will ask who is calling and why.") {}
+                val tapped = UltronAccess.instance?.tapLabel(Regex("^screen( call)?$|screen call", RegexOption.IGNORE_CASE)) == true
+                log("screen → ${if (tapped) "tapped Screen call" else "button not found"}")
+                if (tapped) say(ctx, "Screening the call. Google is asking who they are. I'll tell you what they say.") { watchScreen(ctx) }
+                else say(ctx, "Tap Screen call on the call screen, sir. Google will ask who is calling and why." +
+                    if (UltronAccess.instance == null) " Switch on the Screen helper so I can tap it for you next time." else "") {}
             }
             tries++ < 1 -> listen(ctx) // still ringing: keep listening quietly (no repeated questions)
             else -> { restoreRing(ctx); restoreVolume(ctx) } // let it ring normally

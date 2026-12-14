@@ -247,6 +247,12 @@ last = JSON.parse(calls.filter((c) => c.url.includes("generativelanguage")).at(-
 assert.match(last.systemInstruction.parts[0].text, /Aai' means his mother/);
 assert.match(last.systemInstruction.parts[0].text, /same language and mix he uses/);
 assert.doesNotMatch(last.systemInstruction.parts[0].text, /4455/);
+// live voice: setup has Ultron's instructions + tools + confirm_pending; tools run through the same brain
+const { liveSetup, liveTool } = await import("../lib/brain.js");
+const ls = await liveSetup({ lang: "auto" });
+assert.match(ls.system, /LIVE VOICE MODE/); assert.ok(ls.tools.some((t) => t.name === "confirm_pending")); assert.ok(ls.tools.some((t) => t.name === "phone_agent"));
+const lt = await liveTool("open_profile", { site: "linkedin" }, "open linkedin", { app: true });
+assert.equal(lt.actions[0].open, "https://www.linkedin.com/in/me/");
 // Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup
 script = [{ status: 503, msg: "overloaded" }, { status: 503, msg: "overloaded" }, { status: 429, msg: "Resource exhausted, retry in 20s" }, text("Back again, sir.")];
 let t1 = Date.now();

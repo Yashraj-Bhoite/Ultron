@@ -19,6 +19,9 @@
     <div class="brand"><span class="glyph"></span><span class="word">ULTRON</span></div>
     <button id="getApp" class="pill get" hidden aria-label="Get the Ultron app"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14"/></svg><span>App</span></button>
     <button id="statusPill" class="pill" aria-label="Connection status"><i></i><span id="statusText">Connecting</span></button>
+    <button id="killBtn" class="icon-btn power" aria-label="Turn Ultron off" title="Turn Ultron completely off / on">
+      <svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/></svg>
+    </button>
     <button id="openSettings" class="icon-btn" aria-label="Settings">
       <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
     </button>
@@ -193,6 +196,8 @@
           </div>
           <div class="card">
             <h3>Safety</h3>
+            <label class="toggle"><span>Live voice (instant, human-like)<small>Talk like a phone call: Ultron answers instantly in a natural voice and you can cut in any time. Uses Gemini's real-time voice (free tier).</small></span><input type="checkbox" data-pref="liveMode"><i></i></label>
+            <div class="seg small" data-seg="liveVoice"><button data-v="Charon">Deep</button><button data-v="Orus">Firm</button><button data-v="Fenrir">Bold</button><button data-v="Puck">Bright</button></div>
             <label class="toggle"><span>Learn from our conversations<small>After each chat Ultron notes how you talk, your opinions and preferences (Memory › Learned). Never passwords, PINs or OTPs.</small></span><input type="checkbox" data-pref="learn"><i></i></label>
             <label class="toggle app-only"><span>Interrupt with “Ultron”<small>While Ultron is talking, say “Ultron” to stop it and speak. Works best after voice training.</small></span><input type="checkbox" data-pref="bargeIn"><i></i></label>
             <label class="toggle app-only"><span>Grammar helper<small>While you type English in any app, a bubble suggests the corrected text. Never in password fields or banking apps.</small></span><input type="checkbox" data-pref="grammar"><i></i></label>

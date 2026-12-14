@@ -47,6 +47,14 @@
     {
       "source": "/api/learn",
       "destination": "/api/ai?fn=learn"
+    },
+    {
+      "source": "/api/live",
+      "destination": "/api/ai?fn=live"
+    },
+    {
+      "source": "/api/tool",
+      "destination": "/api/ai?fn=tool"
     }
   ]
 }

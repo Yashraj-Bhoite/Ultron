@@ -38,6 +38,8 @@ class MainActivity : Activity() {
 
     companion object {
         const val HOME = "https://ultron-mobile-seven.vercel.app/?app=android"
+        /** The page is told when the kill switch changes (tile or app button). */
+        @Volatile var onPower: ((Boolean) -> Unit)? = null
         private val HOST = Uri.parse(HOME).host
     }
 
@@ -84,6 +86,11 @@ class MainActivity : Activity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(req: PermissionRequest) {
                 main.post {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in req.resources && PermissionRequest.RESOURCE_VIDEO_CAPTURE !in req.resources) {
+                        // Live voice mode: the page streams the mic to Gemini (Ultron already has microphone permission).
+                        if (hasMic()) req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else { req.deny(); askBasics() }
+                        return@post
+                    }
                     if (PermissionRequest.RESOURCE_VIDEO_CAPTURE !in req.resources) { req.deny(); return@post }
                     if (checkSelfPermission(Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
@@ -324,6 +331,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun ready() {
             main.post {
                 pageReady = true
+                onPower = { off -> js("window.__ultronPower && window.__ultronPower($off)") }
                 if (pendingWake) { pendingWake = false; js("window.__ultronWake && window.__ultronWake()") }
             }
         }
@@ -489,6 +497,16 @@ class MainActivity : Activity() {
             return "ok"
         }
         @JavascriptInterface fun agentStop() { Agent.cancel() }
+        /** Kill switch: true = Ultron completely off (no listening, speaking, calls, screen, app control). */
+        @JavascriptInterface fun kill(off: Boolean) { main.post { Power.set(applicationContext, off) } }
+        @JavascriptInterface fun killed(): Boolean = Power.off(this@MainActivity)
+        /** Live voice mode owns the mic while on: the wake listener steps aside. */
+        @JavascriptInterface fun liveMode(on: Boolean) {
+            main.post {
+                if (on) { WakeService.instance?.pauseWake(20 * 60_000); window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                else { unmuteEarcons(); main.postDelayed({ if (!Agent.running) WakeService.instance?.resumeWake() }, 500) }
+            }
+        }
         @JavascriptInterface fun setGrammar(on: Boolean) { prefs.edit().putBoolean("grammar", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)

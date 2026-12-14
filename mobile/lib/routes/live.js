@@ -1,0 +1,56 @@
+// Live voice mode: hands the phone a short-lived token (the real API key never leaves the server),
+// the live models to try in order, and Ultron's instructions + tools. Audio then flows phone <-> Gemini directly.
+import { authorized, send, body, clip, env } from "../util.js";
+import { liveSetup, liveTool } from "../brain.js";
+
+const BASE = "https://generativelanguage.googleapis.com";
+let cached = { at: 0, models: [] };
+
+async function liveModels() {
+  if (cached.models.length && Date.now() - cached.at < 6 * 3600000) return cached.models;
+  try {
+    const r = await fetch(`${BASE}/v1beta/models?pageSize=200`, { headers: { "x-goog-api-key": env("GEMINI_API_KEY") } });
+    const j = await r.json();
+    const names = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("bidiGenerateContent"))
+      .map((m) => m.name.replace(/^models\//, ""));
+    const ver = (n) => parseFloat((n.match(/(\d+(?:\.\d+)?)/) || [])[1] || 0);
+    // Native-audio models sound most human and are on the free tier; newest first, previews after stable.
+    const score = (n) => (/native-audio/.test(n) ? 100 : /live/.test(n) ? 50 : 0) + ver(n);
+    const order = names.filter((n) => /native-audio|live/.test(n)).sort((a, b) => score(b) - score(a));
+    if (order.length) cached = { at: Date.now(), models: order };
+  } catch { /* fall back below */ }
+  return cached.models.length ? cached.models : ["gemini-2.5-flash-native-audio-preview-12-2025", "gemini-3.1-flash-live-preview"];
+}
+
+async function token() {
+  const now = Date.now();
+  const payload = JSON.stringify({ uses: 1, expireTime: new Date(now + 30 * 60000).toISOString(), newSessionExpireTime: new Date(now + 2 * 60000).toISOString() });
+  let last = "";
+  for (const v of ["v1alpha", "v1beta"]) {
+    const r = await fetch(`${BASE}/${v}/auth_tokens`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": env("GEMINI_API_KEY") }, body: payload });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.name) return j.name;
+    last = j?.error?.message || r.statusText;
+  }
+  throw new Error(`Live voice isn't available right now (${clip(last, 120)}).`);
+}
+
+export async function live(req, res) {
+  if (req.method !== "POST") return send(res, 405, { error: "POST only" });
+  if (!authorized(req, res)) return;
+  const { prefs = {}, skip = [] } = await body(req);
+  try {
+    const [models, tok, setup] = await Promise.all([liveModels(), token(), liveSetup(prefs)]);
+    const voice = ["Charon", "Orus", "Fenrir", "Puck"].includes(prefs.liveVoice) ? prefs.liveVoice : "Charon";
+    send(res, 200, { token: tok, models: models.filter((m) => !skip.includes(m)), voice, ...setup });
+  } catch (e) {
+    send(res, 200, { error: clip(e.message, 200) });
+  }
+}
+
+export async function tool(req, res) {
+  if (req.method !== "POST") return send(res, 405, { error: "POST only" });
+  if (!authorized(req, res)) return;
+  const { name = "", args = {}, said = "", phone = null } = await body(req);
+  send(res, 200, await liveTool(String(name), args, said, phone));
+}
