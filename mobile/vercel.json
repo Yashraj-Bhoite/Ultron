@@ -39,6 +39,10 @@
     {
       "source": "/api/grammar",
       "destination": "/api/ai?fn=grammar"
+    },
+    {
+      "source": "/api/agent",
+      "destination": "/api/ai?fn=agent"
     }
   ]
 }

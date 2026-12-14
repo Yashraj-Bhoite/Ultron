@@ -99,6 +99,125 @@ class UltronAccess : AccessibilityService() {
         main.postDelayed({ if (shot === j) shot = null }, 120_000) // forget after 2 minutes
     }
 
+    // ---------------- agent: read the screen & act ----------------
+
+    private var nodes: List<AccessibilityNodeInfo> = emptyList()
+
+    /** Numbered list of what's on screen (text, buttons, fields) for the agent. Password fields are never included. */
+    fun readScreen(): JSONObject {
+        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        val pkg = root?.packageName?.toString() ?: ""
+        val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+        val out = org.json.JSONArray(); val keep = ArrayList<AccessibilityNodeInfo>(); val plain = StringBuilder()
+        if (root != null) {
+            val stack = ArrayDeque<AccessibilityNodeInfo>(); stack.add(root); var n = 0
+            val r = android.graphics.Rect()
+            while (stack.isNotEmpty() && keep.size < 160 && n < 2500) {
+                val x = stack.removeLast(); n++
+                if (x.isPassword || !x.isVisibleToUser) { if (!x.isPassword) for (i in x.childCount - 1 downTo 0) x.getChild(i)?.let { stack.add(it) }; continue }
+                val text = (x.text ?: "").toString().trim().take(120)
+                val desc = (x.contentDescription ?: "").toString().trim().take(80)
+                val hint = if (android.os.Build.VERSION.SDK_INT >= 26) (x.hintText ?: "").toString().take(60) else ""
+                val useful = text.isNotEmpty() || desc.isNotEmpty() || x.isClickable || x.isEditable || x.isScrollable || x.isCheckable
+                if (useful && (text.isNotEmpty() || desc.isNotEmpty() || x.isEditable || x.isScrollable || hint.isNotEmpty())) {
+                    x.getBoundsInScreen(r)
+                    val o = JSONObject().put("id", keep.size)
+                    if (text.isNotEmpty()) o.put("text", text)
+                    if (desc.isNotEmpty() && desc != text) o.put("desc", desc)
+                    if (hint.isNotEmpty()) o.put("hint", hint)
+                    val cls = x.className?.toString()?.substringAfterLast('.') ?: ""
+                    if (cls.isNotEmpty() && cls != "TextView" && cls != "View") o.put("type", cls)
+                    if (x.isClickable || x.parent?.isClickable == true) o.put("click", true)
+                    if (x.isEditable) o.put("edit", true)
+                    if (x.isScrollable) o.put("scroll", true)
+                    if (x.isCheckable) o.put("checked", x.isChecked)
+                    if (!x.isEnabled) o.put("disabled", true)
+                    o.put("y", r.centerY())
+                    out.put(o); keep.add(x); plain.append(text).append(' ').append(desc).append(' ')
+                }
+                for (i in x.childCount - 1 downTo 0) x.getChild(i)?.let { stack.add(it) }
+            }
+        }
+        nodes = keep
+        return JSONObject().put("pkg", pkg).put("app", label).put("nodes", out).put("count", keep.size).put("plain", plain.toString().take(4000))
+    }
+
+    private fun node(id: Int) = nodes.getOrNull(id)
+
+    fun tap(id: Int): Boolean {
+        var x = node(id) ?: return false
+        var hops = 0
+        while (!x.isClickable && hops < 5) { x = x.parent ?: break; hops++ }
+        if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val r = android.graphics.Rect(); (node(id) ?: return false).getBoundsInScreen(r)
+        return gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60)
+    }
+
+    fun type(id: Int, text: String): Boolean {
+        val x = node(id) ?: return false
+        if (x.isPassword) return false
+        x.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        return x.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+    }
+
+    /** Submit a search box (IME "search/enter"). */
+    fun enter(id: Int): Boolean {
+        val x = node(id) ?: return false
+        return if (android.os.Build.VERSION.SDK_INT >= 30) x.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) else false
+    }
+
+    fun scroll(dir: String): Boolean {
+        val target = nodes.firstOrNull { it.isScrollable }
+        val fwd = dir != "up"
+        if (target != null && target.performAction(if (fwd) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) return true
+        val m = resources.displayMetrics; val cx = m.widthPixels / 2f
+        return if (fwd) gesture(cx, m.heightPixels * 0.75f, cx, m.heightPixels * 0.3f, 350) else gesture(cx, m.heightPixels * 0.3f, cx, m.heightPixels * 0.75f, 350)
+    }
+
+    private fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
+        val path = android.graphics.Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val g = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, ms)).build()
+        val done = java.util.concurrent.CountDownLatch(1); var ok = false
+        main.post { dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(d: android.accessibilityservice.GestureDescription?) { ok = true; done.countDown() }
+            override fun onCancelled(d: android.accessibilityservice.GestureDescription?) { done.countDown() }
+        }, null) }
+        done.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        return ok
+    }
+
+    /** Screenshot as base64 JPEG (Android 11+), waiting up to 3 s. */
+    fun grabScreenshot(): String? {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        val done = java.util.concurrent.CountDownLatch(1); var out: String? = null
+        main.post {
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
+                        Thread {
+                            try {
+                                val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                                if (hw != null) {
+                                    val bmp = hw.copy(Bitmap.Config.ARGB_8888, false); hw.recycle(); r.hardwareBuffer.close()
+                                    val w = 720; val h = (bmp.height * w / bmp.width.toFloat()).toInt()
+                                    val small = Bitmap.createScaledBitmap(bmp, w, h, true); bmp.recycle()
+                                    val o = ByteArrayOutputStream(); small.compress(Bitmap.CompressFormat.JPEG, 65, o); small.recycle()
+                                    out = Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP)
+                                }
+                            } catch (_: Exception) { }
+                            done.countDown()
+                        }.start()
+                    }
+                    override fun onFailure(code: Int) { done.countDown() }
+                })
+            } catch (_: Exception) { done.countDown() }
+        }
+        done.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        return out
+    }
+
     // ---------------- grammar helper ----------------
 
     private var pending: Runnable? = null
@@ -110,7 +229,7 @@ class UltronAccess : AccessibilityService() {
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         e ?: return
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) { if (e.packageName?.toString() != packageName) hideBubble(); return }
-        if (e.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED || !grammarOn()) return
+        if (e.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED || !grammarOn() || Agent.running) return
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName || isPrivate(pkg) || e.isPassword) return
         val node = e.source ?: return

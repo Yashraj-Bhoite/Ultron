@@ -173,8 +173,15 @@
             <div class="seg" id="wakeModeSeg"><button data-mode="smart">Smart</button><button data-mode="screen">Screen on</button><button data-mode="always">Always</button><button data-mode="off">Off</button></div>
             <p class="note" id="wakeModeNote"></p>
             <button id="trainWake" class="btn primary wide">🎙 Teach Ultron my voice</button>
-            <p class="note" id="trainStatus">Say "Ultron" 3 times so the phone learns exactly how it hears your voice. Makes waking far more reliable.</p>
+            <p class="note" id="trainStatus">Say a few short lines so the phone learns how it hears "Ultron" and what your voice sounds like (voice ID). About 30 seconds, best in a quiet room.</p>
             <div id="wakeLearned" class="note"></div>
+          </div>
+          <div class="card app-only" id="voiceIdCard">
+            <h3>Voice ID</h3>
+            <label class="toggle"><span>Only my voice wakes Ultron<small id="voiceIdNote">Others saying "Ultron" are ignored. Works offline on the phone.</small></span><input type="checkbox" id="voiceIdOn"><i></i></label>
+            <div class="seg small" id="voiceStrictSeg"><button data-v="relaxed">Relaxed</button><button data-v="normal">Normal</button><button data-v="strict">Strict</button></div>
+            <p class="note">Relaxed if it sometimes ignores you (noisy places); Strict if family members still wake it.</p>
+            <button id="voiceReset" class="btn ghost wide">Forget my voice &amp; retrain</button>
           </div>
           <div class="card">
             <h3>Wake word</h3>

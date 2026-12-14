@@ -403,6 +403,13 @@ function runAction(a) {
   if (a.song) return void songFlow();
   if (a.camera) return void lookFlow(a.question);
   if (a.screen) return void screenFlow(a.question);
+  if (a.agent) {
+    const r = NATIVE?.agent ? String(NATIVE.agent(a.agent)) : "!app";
+    if (r === "!off") { const m = "To use apps for you, switch on the Screen and typing helper: settings, Control Center, Fix."; add("model", m, { err: true }); say(m); }
+    else if (r === "!app") toast("This works in the Ultron Android app");
+    logEvent(`agent: ${a.agent.slice(0, 50)} → ${r}`);
+    return;
+  }
   if (a.translate) return void startTranslator(a.translate);
   if (a.native?.type === "reply") {
     if (!NATIVE?.replyNotification) return toast("Replying works in the Ultron Android app (v17+)");
@@ -1158,6 +1165,7 @@ function engineText(st) {
   return [false, st.mic === false ? "Microphone not allowed" : "Not running"];
 }
 function renderWake() {
+  setTimeout(renderVoiceId, 0);
   if (!NATIVE) return;
   const s = nativeStatus() || {};
   const [ok, txt] = engineText(s);
@@ -1188,8 +1196,9 @@ $("trainWake").onclick = async () => {
   }
   const btn = $("trainWake"); btn.disabled = true;
   let learnedNow = 0;
-  for (let i = 1; i <= 3; i++) {
-    $("trainStatus").textContent = `Say "Ultron" now… (${i}/3)`; chime("listen"); buzz(15);
+  const LINES = ["Ultron", "Ultron", "Ultron", "Ultron, what's the weather today?", "Ultron, call my mom"];
+  for (let i = 1; i <= LINES.length; i++) {
+    $("trainStatus").textContent = `Say “${LINES[i - 1]}” now… (${i}/${LINES.length})`; chime("listen"); buzz(15);
     const heard = await new Promise((res) => {
       const to = setTimeout(() => { window.__ultronTrained = null; res(""); }, 12000);
       window.__ultronTrained = (x, why) => { clearTimeout(to); window.__ultronTrained = null; if (why) logEvent(`training: ${why}`); res(String(x || "").toLowerCase().trim()); };
@@ -1205,8 +1214,22 @@ $("trainWake").onclick = async () => {
   btn.disabled = false;
   NATIVE.idle();
   $("trainStatus").textContent = learnedNow ? `Done — Ultron learned ${learnedNow} way${learnedNow > 1 ? "s" : ""} your voice says its name.` : "Couldn't hear clearly. Try again in a quieter spot, about a foot from the phone.";
-  renderWake();
+  renderWake(); renderVoiceId();
 };
+
+// ---------------- voice ID ----------------
+function renderVoiceId() {
+  if (!NATIVE?.voiceId || !$("voiceIdCard")) return;
+  let v; try { v = JSON.parse(NATIVE.voiceId()); } catch { return; }
+  $("voiceIdOn").checked = v.on;
+  $$("#voiceStrictSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === v.strict));
+  $("voiceIdNote").textContent = !v.ready ? "Voice model is downloading (first time, ~14 MB)…"
+    : v.samples < 3 ? `Not trained yet (${v.samples} samples): tap “Teach Ultron my voice” above.`
+    : `Trained on ${v.samples} samples.${v.last >= 0 ? ` Last match ${Math.round(v.last * 100)}%.` : ""} Others saying "Ultron" are ignored.`;
+}
+$("voiceIdOn")?.addEventListener("change", (e) => { NATIVE?.setVoiceId?.(e.target.checked, document.querySelector("#voiceStrictSeg button.on")?.dataset.v || "normal"); renderVoiceId(); });
+$$("#voiceStrictSeg button").forEach((b) => (b.onclick = () => { NATIVE?.setVoiceId?.($("voiceIdOn").checked, b.dataset.v); renderVoiceId(); buzz(8); }));
+$("voiceReset")?.addEventListener("click", () => { NATIVE?.clearVoice?.(); renderVoiceId(); toast("Voice forgotten — tap Teach Ultron my voice"); });
 
 // ---------------- start ----------------
 applyTheme(); syncLabels(); updateHF(); idleState();

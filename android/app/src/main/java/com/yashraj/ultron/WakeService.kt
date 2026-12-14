@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
 import org.vosk.Model
+import org.vosk.SpeakerModel
 import org.vosk.Recognizer
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -87,10 +88,40 @@ class WakeService : Service() {
         }
 
         fun modelReady(ctx: Context) = File(File(ctx.filesDir, MODEL_NAME), READY).exists()
+
+        // ---- Voice ID: Ultron wakes only for the owner's voice ----
+        private const val SPK_NAME = "vosk-model-spk-0.4"
+        fun voiceIdOn(ctx: Context) = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("voiceId", true)
+        fun voiceprint(ctx: Context): DoubleArray? = try {
+            val a = org.json.JSONArray(ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("voiceprint", "[]"))
+            if (a.length() < 32) null else DoubleArray(a.length()) { a.getDouble(it) }
+        } catch (_: Exception) { null }
+        fun voiceSamples(ctx: Context) = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getInt("voiceSamples", 0)
+        /** Add one spoken sample of the owner's voice to the running average voiceprint. */
+        fun addVoiceSample(ctx: Context, v: DoubleArray) {
+            val p = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE)
+            val n = p.getInt("voiceSamples", 0); val old = voiceprint(ctx)
+            val unit = norm(v)
+            val avg = if (old == null || old.size != unit.size) unit else DoubleArray(unit.size) { (old[it] * n + unit[it]) / (n + 1) }
+            p.edit().putString("voiceprint", org.json.JSONArray(avg.toList()).toString()).putInt("voiceSamples", n + 1).apply()
+        }
+        fun clearVoice(ctx: Context) { ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).edit().remove("voiceprint").putInt("voiceSamples", 0).apply() }
+        private fun norm(v: DoubleArray): DoubleArray { val l = Math.sqrt(v.sumOf { it * it }).takeIf { it > 0 } ?: 1.0; return DoubleArray(v.size) { v[it] / l } }
+        fun similarity(a: DoubleArray, b: DoubleArray): Double {
+            if (a.size != b.size) return 0.0
+            val x = norm(a); val y = norm(b); var s = 0.0; for (i in x.indices) s += x[i] * y[i]; return s
+        }
+        fun spkVector(json: String?): DoubleArray? = try {
+            val o = JSONObject(json ?: "{}"); val a = o.optJSONArray("spk")
+            if (a == null || a.length() < 32 || o.optInt("spk_frames", 100) < 25) null else DoubleArray(a.length()) { a.getDouble(it) }
+        } catch (_: Exception) { null }
+        @Volatile var lastSimilarity: Double = -1.0 // diagnostics
+        fun spkReady(ctx: Context) = File(File(ctx.filesDir, SPK_NAME), READY).exists()
     }
 
     private val main = Handler(Looper.getMainLooper())
     private var model: Model? = null
+    @Volatile var spk: SpeakerModel? = null
     private var speech: SpeechService? = null       // offline command recognizer (lock screen)
     @Volatile private var running = false             // gated wake-word loop
     private var loop: Thread? = null
@@ -194,6 +225,7 @@ class WakeService : Service() {
                 if (!File(dir, READY).exists()) { dir.deleteRecursively(); download() }
                 state = "loading"; update("Loading wake word…")
                 model = Model(dir.absolutePath)
+                loadSpeaker()
                 state = "ready"
                 main.post { evaluate() }
                 return
@@ -206,15 +238,24 @@ class WakeService : Service() {
         update("Wake word setup failed — open Ultron › Listening › Retry")
     }
 
-    /** Download the offline voice model: Ultron's own site first (fast CDN), the original server as backup. */
-    private fun download() {
-        val zip = File(cacheDir, "$MODEL_NAME.zip")
+    /** The small offline speaker model (voice ID). Failure is fine: Ultron then simply doesn't check voices. */
+    private fun loadSpeaker() {
+        try {
+            val dir = File(filesDir, SPK_NAME)
+            if (!File(dir, READY).exists()) { dir.deleteRecursively(); download(SPK_NAME) }
+            spk = SpeakerModel(dir.absolutePath)
+        } catch (e: Exception) { Log.w(TAG, "speaker model unavailable", e); File(filesDir, SPK_NAME).deleteRecursively() }
+    }
+
+    /** Download an offline model: Ultron's own site first (fast CDN), the original server as backup. */
+    private fun download(name: String = MODEL_NAME) {
+        val zip = File(cacheDir, "$name.zip")
         var lastErr: Exception? = null
-        for (url in MODEL_URLS) {
+        for (url in listOf("https://ultron-mobile-seven.vercel.app/models/$name.zip", "https://alphacephei.com/vosk/models/$name.zip")) {
             try {
                 fetch(url, zip)
                 unzip(zip)
-                File(File(filesDir, MODEL_NAME), READY).writeText(url)
+                File(File(filesDir, name), READY).writeText(url)
                 zip.delete()
                 return
             } catch (e: Exception) { Log.w(TAG, "download from $url failed", e); lastErr = e; zip.delete() }
@@ -286,6 +327,8 @@ class WakeService : Service() {
             var ar: AudioRecord? = null
             try {
                 rec = Recognizer(m, rate.toFloat(), grammar) // small phrase list: light on the processor
+                val sm = spk
+                if (sm != null && voiceIdOn(this) && voiceprint(this) != null) rec.setSpeakerModel(sm)
                 val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 @Suppress("MissingPermission")
                 ar = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
@@ -309,8 +352,14 @@ class WakeService : Service() {
                     }
                     if (hot > 0) {
                         hot--
-                        if (rec.acceptWaveForm(buf, n)) check(rec.result) else check(rec.partialResult)
-                        if (hot == 0) { check(rec.finalResult); rec.reset() }
+                        val full = rec.acceptWaveForm(buf, n)
+                        val r = if (full) rec.result else rec.partialResult
+                        if (matches(r)) {
+                            // Heard "Ultron": finish this bit of audio to get the speaker's voiceprint, then decide.
+                            val fin = if (full) r else rec.finalResult
+                            rec.reset(); hot = 0
+                            fire(fin)
+                        } else if (hot == 0) { val f = rec.finalResult; if (matches(f)) fire(f); rec.reset() }
                     } else {
                         pre.addLast(buf.copyOf(n)); if (pre.size > 5) pre.removeFirst()
                     }
@@ -327,6 +376,7 @@ class WakeService : Service() {
         }
     }
 
+    fun stopLoopPublic() = stopLoop()
     private fun stopLoop() {
         running = false
         try { loop?.join(600) } catch (_: Exception) { }
@@ -338,7 +388,7 @@ class WakeService : Service() {
      * Google's recognizer often refuses). Partial text goes to [partial]; [done] gets the final text ("" = silence).
      */
     fun listenCommand(partial: (String) -> Unit, done: (String) -> Unit, grammar: String? = null, timeoutMs: Int = 9000,
-                      match: ((String, Boolean) -> Boolean)? = null) {
+                      match: ((String, Boolean) -> Boolean)? = null, enroll: Boolean = false) {
         main.post {
             val m = model ?: run { done("!nomodel"); return@post }
             conversation = true
@@ -352,6 +402,9 @@ class WakeService : Service() {
             }
             try {
                 val rec = if (grammar != null) Recognizer(m, 16000f, grammar) else Recognizer(m, 16000f)
+                val sm = spk
+                if (enroll && sm != null) rec.setSpeakerModel(sm)
+                val learn = { json: String? -> if (enroll) spkVector(json)?.let { addVoiceSample(this, it) } }
                 state = "command"
                 speech = SpeechService(rec, 16000f).also {
                     it.startListening(object : RecognitionListener {
@@ -363,9 +416,10 @@ class WakeService : Service() {
                         }
                         override fun onResult(h: String?) {
                             val t = text(h, "text"); if (t.isBlank()) return
+                            learn(h)
                             if (match == null || match(t, true)) finish(t)
                         }
-                        override fun onFinalResult(h: String?) { val t = text(h, "text"); finish(if (match == null || match(t, true)) t else "") }
+                        override fun onFinalResult(h: String?) { val t = text(h, "text"); if (t.isNotBlank()) learn(h); finish(if (match == null || match(t, true)) t else "") }
                         override fun onError(e: Exception?) { finish("") }
                         override fun onTimeout() { finish("") }
                     }, timeoutMs)
@@ -413,15 +467,27 @@ class WakeService : Service() {
         }
     }
 
-    private fun check(json: String?) {
+    private fun matches(json: String?): Boolean {
         val obj = try { JSONObject(json ?: "{}") } catch (_: Exception) { JSONObject() }
         val text = obj.optString("text").ifEmpty { obj.optString("partial") }
         if (obj.optString("text").isNotBlank()) heard = (obj.optString("text") + " | " + heard).take(160)
         val t = text.lowercase().trim()
-        if (t.isBlank() || t == "[unk]") return
-        if (t !in phrases && phrases.none { p -> p.length >= 5 && t.contains(p) } && !WAKE.containsMatchIn(t)) return
+        if (t.isBlank() || t == "[unk]") return false
+        return t in phrases || phrases.any { p -> p.length >= 5 && t.contains(p) } || WAKE.containsMatchIn(t)
+    }
+
+    /** "Ultron" was heard: with voice ID on, only the owner's voice wakes Ultron. */
+    private fun fire(json: String?) {
         val now = System.currentTimeMillis()
         if (now - lastWake < 4000) return // "Ultron... hey Ultron" = one wake
+        val print = if (voiceIdOn(this)) voiceprint(this) else null
+        val v = spkVector(json)
+        if (print != null && v != null) {
+            val sim = similarity(print, v); lastSimilarity = sim
+            val need = when (getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("voiceStrict", "normal")) { "relaxed" -> 0.30; "strict" -> 0.52; else -> 0.42 }
+            heard = ("voice ${"%.2f".format(sim)}${if (sim < need) " ✗ not you" else " ✓"} | " + heard).take(160)
+            if (sim < need) return // someone else said "Ultron"
+        }
         lastWake = now
         woke()
     }

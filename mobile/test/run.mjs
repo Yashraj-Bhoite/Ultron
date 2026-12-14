@@ -221,6 +221,21 @@ assert.deepEqual(r.body, { changed: true, fixed: "I am going to the office tomor
 script = [text('{"changed":false,"fixed":"All good here."}')];
 r = await run(grammar, { text: "All good here." });
 assert.equal(r.body.changed, false);
+// app-control agent: picks a step; "Place order" without his yes becomes a confirm question
+const agent = (await import("../lib/routes/agent.js")).default;
+const { guard } = await import("../lib/routes/agent.js");
+script = [text('{"action":"open_app","name":"Swiggy","why":"open Swiggy"}')];
+r = await run(agent, { goal: "order a chicken burger", step: 1, history: [], screen: { pkg: "com.google.android.apps.nexuslauncher", nodes: [] } });
+assert.equal(r.body.action, "open_app");
+const cart = [{ id: 7, text: "Place Order", click: true }, { id: 3, text: "To Pay ₹249" }];
+assert.equal(guard({ action: "tap", id: 7 }, cart, []).action, "confirm");
+assert.equal(guard({ action: "tap", id: 7 }, cart, [{ action: { action: "confirm" }, result: "user said: no cancel" }]).action, "confirm");
+assert.equal(guard({ action: "tap", id: 7 }, cart, [{ action: { action: "confirm" }, result: "user said: yes place it" }]).action, "tap");
+assert.equal(guard({ action: "tap", id: 3 }, [{ id: 3, text: "Add" }], []).action, "tap");
+assert.equal(guard({ action: "type", id: 2, text: "123456" }, [{ id: 2, hint: "Enter UPI PIN", edit: true }], []).action, "done");
+script = [call({ name: "phone_agent", args: { goal: "Order a chicken burger on Swiggy" } }), text("On it, Sir.")];
+r = await run(chat, { message: "order me a chicken burger", phone: { app: true } });
+assert.equal(r.body.actions[0].agent, "Order a chicken burger on Swiggy");
 // Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup
 script = [{ status: 503, msg: "overloaded" }, { status: 503, msg: "overloaded" }, { status: 429, msg: "Resource exhausted, retry in 20s" }, text("Back again, sir.")];
 let t1 = Date.now();

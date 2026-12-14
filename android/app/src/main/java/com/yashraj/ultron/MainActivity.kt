@@ -334,7 +334,7 @@ class MainActivity : Activity() {
         /** The page calls this when a conversation is over: wake word listens again. */
         @JavascriptInterface fun idle() {
             main.post { unmuteEarcons() }
-            main.postDelayed({ WakeService.instance?.resumeWake() }, 400)
+            main.postDelayed({ if (!Agent.running) WakeService.instance?.resumeWake() }, 400)
         }
         @JavascriptInterface fun setWake(on: Boolean) {
             prefs.edit().putBoolean("wake", on).apply()
@@ -364,8 +364,18 @@ class MainActivity : Activity() {
             if (!WakeService.modelReady(this@MainActivity)) { js("window.__ultronTrained && window.__ultronTrained('', 'not ready')"); return }
             svc.listenCommand(partial = { }, done = { t ->
                 js("window.__ultronTrained && window.__ultronTrained(${JSONObject.quote(if (t.startsWith("!")) "" else t)})")
-            })
+            }, enroll = true) // each "Ultron" also teaches Ultron your voice
         }
+        /** Voice ID: {on, samples, strict, ready, last} */
+        @JavascriptInterface fun voiceId(): String = JSONObject()
+            .put("on", WakeService.voiceIdOn(this@MainActivity)).put("samples", WakeService.voiceSamples(this@MainActivity))
+            .put("strict", prefs.getString("voiceStrict", "normal")).put("ready", WakeService.instance?.spk != null)
+            .put("last", WakeService.lastSimilarity).toString()
+        @JavascriptInterface fun setVoiceId(on: Boolean, strict: String) {
+            prefs.edit().putBoolean("voiceId", on).putString("voiceStrict", if (strict in setOf("relaxed", "normal", "strict")) strict else "normal").apply()
+            main.post { WakeService.instance?.let { it.stopLoopPublic(); it.evaluate() } } // restart the loop with the new setting
+        }
+        @JavascriptInterface fun clearVoice() { WakeService.clearVoice(this@MainActivity); main.post { WakeService.instance?.let { it.stopLoopPublic(); it.evaluate() } } }
         /** Retry the wake engine setup (or start the listener service if it isn't running). */
         @JavascriptInterface fun retryWake() {
             main.post {
@@ -451,6 +461,24 @@ class MainActivity : Activity() {
             val out = JSONObject(s.toString()); out.put("age", ((System.currentTimeMillis() - s.optLong("at")) / 1000).toInt()); out.remove("at")
             return out.toString()
         }
+        /** Hand a multi-step task to the app-control agent (it speaks and asks by itself, over other apps). */
+        @JavascriptInterface fun agent(goal: String): String {
+            if (!UltronAccess.enabled()) return "!off"
+            main.post {
+                val km = getSystemService(KeyguardManager::class.java)
+                if (km?.isKeyguardLocked == true) {
+                    // Apps can't be used behind the lock screen: fingerprint/face first, then the agent starts.
+                    PhoneActions.unlocking = true
+                    km.requestDismissKeyguard(this@MainActivity, object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() { PhoneActions.unlocking = false; Agent.start(applicationContext, goal.take(400)) }
+                        override fun onDismissCancelled() { PhoneActions.unlocking = false }
+                        override fun onDismissError() { PhoneActions.unlocking = false }
+                    })
+                } else Agent.start(applicationContext, goal.take(400))
+            }
+            return "ok"
+        }
+        @JavascriptInterface fun agentStop() { Agent.cancel() }
         @JavascriptInterface fun setGrammar(on: Boolean) { prefs.edit().putBoolean("grammar", on).apply() }
         @JavascriptInterface fun status(): String {
             val pm = getSystemService(PowerManager::class.java)

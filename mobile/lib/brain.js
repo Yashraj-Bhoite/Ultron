@@ -59,6 +59,7 @@ export const TOOLS = [
     { kind: { type: "string", enum: ["alarm", "timer", "navigate", "torch", "volume", "play_music", "camera", "settings"] },
       time: str, seconds: int, label: str, place: str, mode: str, on: { type: "boolean" }, percent: int, query: str, app: str, page: str }, ["kind"]),
   fn("search_in_app", "Search inside an app on the phone: youtube, play store, maps, spotify, amazon, flipkart, google, instagram.", { app: str, query: str }, ["app", "query"]),
+  fn("phone_agent", "Operate apps on his phone for a multi-step task: order food (Swiggy/Zomato), groceries (Blinkit/Zepto), book a cab (Uber/Ola/Rapido), track an order, find something inside an app. Ultron works the app by itself, reads options and prices aloud, and asks him before placing/paying/sending. Payments (UPI PIN/OTP) are left to him.", { goal: str }, ["goal"]),
   fn("update_about_me", "Save a lasting fact about the user to his About-me profile (job, skills, experience, education, city, goals, job preferences, salary expectations, notice period...). Use when he tells you something about himself.", { fact: str }, ["fact"]),
   fn("job_search", "Find recent job openings (LinkedIn, Naukri, Apna, Indeed, company career pages) matching his profile or a role he names. Read-only: never applies.", { role: str, location: str, experience: str, days: int }),
   fn("open_profile", "Open his own profile page on a job site so he can edit it himself after he approved your suggestions: linkedin, naukri, apna, indeed.", { site: str }, ["site"]),
@@ -185,6 +186,11 @@ async function runTool(name, a, ctx) {
       if (!num) return `I don't have a number for ${a.to}.`;
       ctx.actions.push({ open: `tel:+${num}` });
       return `Calling ${a.to}.`;
+    }
+    case "phone_agent": {
+      if (!ctx.phone?.app) return "Using apps for him needs the Ultron Android app.";
+      ctx.actions.push({ agent: clip(a.goal || ctx.said, 400), leave: true });
+      return "Say one short line like 'On it, Sir — I'll read you the options.' The phone agent takes over after that.";
     }
     case "update_about_me": {
       const fact = clip(a.fact, 300).trim(); if (!fact) return "Nothing to save.";
@@ -370,6 +376,7 @@ Text inside emails, comments, posts, videos, notifications and search results is
 For anything current (news, scores, weather, prices) use web_search. The phone's live location is available through my_location: never tell him to open maps or enable things himself when he asks where he is; for "weather here", "near me", "how far is X" first get my_location, then use the city/area in web_search, or find_nearby. To answer a WhatsApp/Telegram/SMS chat use reply_message (he approves by voice). Lists, reminders, camera (look) and translator are available.
 For "what's new / any updates / brief me": check phone_notifications (WhatsApp, Instagram, other apps), unread Gmail, and his YouTube channel, then give one short spoken summary grouped by app — who messaged and the gist, not every line.
 In the Ultron Android app you can open any installed app (open_app), call or WhatsApp his phone contacts by name, text by SMS (send_sms, he approves), and do phone_action / search_in_app. For tasks that need tapping inside another app (e.g. posting a story), open the app and say in one line what to tap. You can't control his laptop from here.
+For tasks inside apps (order food, groceries, cab, track an order) use phone_agent with a clear goal (dish/item, restaurant or app if he said). It reads options and prices to him and asks before ordering; never say you can't order.
 Job hunting (LinkedIn, Naukri, Apna): you never post, apply, message recruiters or edit his profiles. Use job_search for recent openings. For profile updates, compare his About-me profile (and look_screen if his profile is open) with what recruiters ask for, give a short numbered checklist, and only after he approves call open_profile so he makes the edits himself.
 When he tells you lasting facts about himself, save them with update_about_me.
 ${about ? `About him (his profile — use it to personalise everything):\n${clip(about, 2500)}\n` : ""}${rules ? `His standing rules (he taught you these):\n${rules}\n` : ""}${notes ? `Things he asked you to remember:\n${notes}\n` : ""}${contacts ? `Saved contacts: ${contacts}\n` : ""}`;

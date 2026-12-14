@@ -132,23 +132,23 @@ object CallAssistant {
     }
 
     /** Ultron's deep cloud voice for the announcement; falls back to the phone voice after 3.5 s. */
-    private fun sayUltron(ctx: Context, text: String, then: () -> Unit) {
+    fun sayUltron(ctx: Context, text: String, waitMs: Long = 1800, then: () -> Unit) {
         val p = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE)
         val key = p.getString("auth", "") ?: ""
         if (key.isBlank()) { say(ctx, text, then); return }
         var settled = false
         val fallback = Runnable { if (!settled) { settled = true; say(ctx, text, then) } }
-        main.postDelayed(fallback, 1800)
+        main.postDelayed(fallback, waitMs)
         Thread {
             try {
                 val body = org.json.JSONObject().put("text", text).put("voice", p.getString("tVoice", "en-US-ChristopherNeural"))
                     .put("pitch", p.getInt("depth", -12)).put("rate", p.getInt("tRate", -6)).toString()
                 val c = java.net.URL(MainActivity.HOME.substringBefore("/?") + "/api/tts").openConnection() as java.net.HttpURLConnection
-                c.requestMethod = "POST"; c.connectTimeout = 1500; c.readTimeout = 2500; c.doOutput = true
+                c.requestMethod = "POST"; c.connectTimeout = 1500; c.readTimeout = (waitMs + 700).toInt(); c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("x-ultron-key", key)
                 c.outputStream.use { it.write(body.toByteArray()) }
                 if (c.responseCode != 200) throw IllegalStateException("tts ${c.responseCode}")
-                val f = java.io.File(ctx.cacheDir, "ultron-call.mp3")
+                val f = java.io.File(ctx.cacheDir, "ultron-say-${System.nanoTime()}.mp3")
                 c.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
                 main.post {
                     if (settled) return@post
@@ -157,7 +157,7 @@ object CallAssistant {
                         MediaPlayer().apply {
                             setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                             setDataSource(f.absolutePath)
-                            setOnCompletionListener { it.release(); then() }
+                            setOnCompletionListener { it.release(); f.delete(); then() }
                             setOnErrorListener { mp, _, _ -> mp.release(); then(); true }
                             prepare(); start()
                         }
