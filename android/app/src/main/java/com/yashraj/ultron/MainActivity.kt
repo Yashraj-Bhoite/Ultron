@@ -501,6 +501,8 @@ class MainActivity : Activity() {
         @JavascriptInterface fun agentStop() { Agent.cancel() }
         /** Kill switch: true = Ultron completely off (no listening, speaking, calls, screen, app control). */
         @JavascriptInterface fun kill(off: Boolean) { main.post { Power.set(applicationContext, off) } }
+        /** "Accessibility helper is on" popup with a Turn off button, shown when Ultron is opened. */
+        @JavascriptInterface fun helperPopup() { main.post { if (UltronAccess.enabled()) PayGuard.show(this@MainActivity, null) } }
         @JavascriptInterface fun killed(): Boolean = Power.off(this@MainActivity)
         /** Live voice mode owns the mic while on: the wake listener steps aside. */
         @JavascriptInterface fun liveMode(on: Boolean) {

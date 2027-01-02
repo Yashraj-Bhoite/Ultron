@@ -1474,7 +1474,8 @@ $("voiceReset")?.addEventListener("click", () => { NATIVE?.clearVoice?.(); rende
 if (isKilled()) applyKilled(true);
 // On opening Ultron, say plainly that the helper is on (not when the wake word opened it: he is about to speak).
 if (NATIVE) setTimeout(() => {
-  if (nativeStatus()?.accessOn && !awake()) toast("Accessibility helper is ON. Payment apps may block payments until you turn it off.");
+  if (!nativeStatus()?.accessOn || awake()) return;
+  if (NATIVE.helperPopup) NATIVE.helperPopup(); else toast("Accessibility helper is ON. Payment apps may block payments until you turn it off.");
 }, 2500);
 if (NATIVE?.clearVoice && !prefs.voiceV2) { NATIVE.clearVoice(); prefs.voiceV2 = true; savePrefs(); }
 applyTheme(); syncLabels(); updateHF(); idleState();

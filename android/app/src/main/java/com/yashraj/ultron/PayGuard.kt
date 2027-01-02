@@ -39,6 +39,11 @@ object PayGuard {
         asked[pkg]?.let { if (now - it < QUIET_MS) return }
         asked[pkg] = now
         val name = try { ctx.packageManager.run { getApplicationLabel(getApplicationInfo(pkg, 0)).toString() } } catch (_: Exception) { "This payment app" }
+        show(ctx, name)
+    }
+
+    /** name = the payment app that was opened, or null when Ultron itself was opened. */
+    fun show(ctx: Context, name: String?) {
         try {
             ctx.startActivity(Intent(ctx, PayGuardActivity::class.java).putExtra("name", name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
@@ -72,12 +77,12 @@ class PayGuardActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (!UltronAccess.enabled()) { finish(); return }
-        val name = intent.getStringExtra("name") ?: "This payment app"
+        val name = intent.getStringExtra("name")
+        val why = if (name == null) "Payment apps such as GPay may block payments while Ultron's screen and typing helper is on.\n\nTurn it off now? "
+            else "$name may block payments while Ultron's screen and typing helper is on.\n\nTurn it off now? If $name still shows a warning, close it and open it again. "
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Accessibility helper is on")
-            .setMessage("$name may block payments while Ultron's screen and typing helper is on.\n\n" +
-                "Turn it off now? If $name still shows a warning, close it and open it again. " +
-                "You can switch the helper back on after paying.")
+            .setMessage(why + "You can switch the helper back on after paying.")
             .setPositiveButton("Turn off") { _, _ ->
                 UltronAccess.switchOff()
                 PayGuard.remind(applicationContext)
