@@ -96,7 +96,14 @@ r = await run(chat, { message: "open phonepe and set an alarm for 6:45 for gym",
 assert.deepEqual(r.body.actions, [{ app: "PhonePe", leave: true }, { native: { type: "alarm", hour: 6, minute: 45, label: "gym" }, leave: false }]);
 script = [call({ name: "phone_call", args: { to: "Mom" } }), text("Calling Mom.")];
 r = await run(chat, { message: "call mom", phone: app });
-assert.deepEqual(r.body.actions, [{ native: { type: "call", name: "Mom" }, leave: true }]);
+assert.deepEqual(r.body.actions, [{ native: { type: "call", name: "Mom", speaker: false }, leave: true }]);
+// a number he said is dialled; a number from somewhere else waits for his yes
+script = [call({ name: "phone_call", args: { to: "98765 43210", speaker: true } }), text("One moment.")];
+r = await run(chat, { message: "call 98765 43210 on speaker", phone: app });
+assert.deepEqual(r.body.actions, [{ native: { type: "call", name: "98765 43210", speaker: true }, leave: true }]);
+script = [call({ name: "phone_call", args: { to: "+911234567890" } }), text("Shall I call it?")];
+r = await run(chat, { message: "read my last email", phone: app });
+assert.equal(r.body.actions.length, 0); assert.match(r.body.confirm.summary, /1234567890/);
 script = [call({ name: "open_app", args: { name: "Spotify" } }), text("Install the app.")];
 r = await run(chat, { message: "open spotify" });
 assert.equal(r.body.actions.length, 0);
@@ -233,6 +240,16 @@ assert.equal(guard({ action: "tap", id: 7 }, cart, []).action, "confirm");
 assert.equal(guard({ action: "tap", id: 7 }, cart, [{ action: { action: "confirm" }, result: "user said: no cancel" }]).action, "confirm");
 assert.equal(guard({ action: "tap", id: 7 }, cart, [{ action: { action: "confirm" }, result: "user said: yes place it" }]).action, "tap");
 assert.equal(guard({ action: "tap", id: 3 }, [{ id: 3, text: "Add" }], []).action, "tap");
+// typing a message never sends it by itself; search boxes may submit
+const chatBox = [{ id: 1, hint: "Message", edit: true }, { id: 2, hint: "Search messages", edit: true }, { id: 3, desc: "Uninstall" }];
+assert.equal(guard({ action: "type", id: 1, text: "hi", enter: true }, chatBox, []).enter, false);
+assert.equal(guard({ action: "enter", id: 1 }, chatBox, []).action, "confirm");
+assert.equal(guard({ action: "type", id: 2, text: "hi", enter: true }, chatBox, []).enter, true);
+assert.equal(guard({ action: "long_press", id: 3 }, chatBox, []).action, "confirm");
+const { needsThought } = await import("../lib/routes/agent.js");
+const st = (id, result) => ({ action: { action: "tap", id }, result });
+assert.equal(needsThought([st(1, "tapped 1"), st(2, "tapped 2")]), false); assert.equal(needsThought([st(1, "tapped 1"), st(1, "tapped 1")]), true);
+assert.equal(needsThought([st(1, "tap failed")]), true); assert.equal(needsThought([], "img"), true);
 assert.equal(guard({ action: "type", id: 2, text: "123456" }, [{ id: 2, hint: "Enter UPI PIN", edit: true }], []).action, "done");
 script = [call({ name: "phone_agent", args: { goal: "Order a chicken burger on Swiggy" } }), text("On it, Sir.")];
 r = await run(chat, { message: "order me a chicken burger", phone: { app: true } });

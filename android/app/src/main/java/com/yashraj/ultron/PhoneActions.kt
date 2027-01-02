@@ -9,10 +9,11 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.provider.AlarmClock
-import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,25 +69,19 @@ object PhoneActions {
 
     private fun has(a: Activity, p: String) = a.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
-    private fun digits(s: String): String {
-        val d = s.filter { it.isDigit() || it == '+' }
-        val plain = d.removePrefix("+")
-        return if (plain.length == 10) "91$plain" else plain // Indian mobile without country code
-    }
+    private class Who(val name: String, val number: String, val reply: String = "")
 
-    /** Phone number for a contact name (or the number itself if one was given). */
-    private fun number(a: Activity, who: String): String? {
-        if (who.count { it.isDigit() } >= 7) return digits(who)
-        if (!has(a, Manifest.permission.READ_CONTACTS)) return null
-        val proj = arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-        val tries = listOf(who, "$who%", "%$who%")
-        for (pattern in tries) {
-            a.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, proj,
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?", arrayOf(pattern), null)?.use { c ->
-                if (c.moveToFirst()) return digits(c.getString(0) ?: "")
-            }
+    /** Who he means. reply is set when Ultron must speak first: "!" = a problem, "?" = a question for him. */
+    private fun who(a: Activity, spoken: String): Who {
+        if (spoken.count { it.isDigit() } >= 7) return Who(spoken, Contacts.dialable(spoken))
+        if (!has(a, Manifest.permission.READ_CONTACTS)) return Who(spoken, "", needContacts(a, spoken))
+        val f = Contacts.match(spoken, Contacts.book(a))
+        return when {
+            f.people.isEmpty() -> Who(spoken, "", "!I couldn't find $spoken in your contacts.")
+            !f.sure -> Who(spoken, "", "?I don't see $spoken in your contacts. Did you mean ${Contacts.spokenList(f.people)}?")
+            f.people.size > 1 -> Who(spoken, "", "?I found ${f.people.size} people: ${Contacts.spokenList(f.people)}. Which one?")
+            else -> Who(f.people[0].name, Contacts.dialable(f.people[0].number))
         }
-        return "" // contacts allowed, but nobody by that name
     }
 
     private fun needContacts(a: Activity, who: String): String {
@@ -99,7 +94,7 @@ object PhoneActions {
     fun run(a: Activity, json: String): String = try {
         val x = JSONObject(json)
         when (x.optString("type")) {
-            "call" -> call(a, x.optString("name").ifBlank { x.optString("number") })
+            "call" -> call(a, x.optString("name").ifBlank { x.optString("number") }, x.optBoolean("speaker"))
             "whatsapp" -> whatsapp(a, x.optString("name").ifBlank { x.optString("number") }, x.optString("text"))
             "sms" -> sms(a, x.optString("name").ifBlank { x.optString("number") }, x.optString("text"))
             "alarm" -> alarm(a, x.optInt("hour", -1), x.optInt("minute", 0), x.optString("label"))
@@ -137,37 +132,41 @@ object PhoneActions {
         })
     }
 
-    private fun call(a: Activity, who: String): String {
-        val num = number(a, who) ?: return needContacts(a, who)
-        if (num.isBlank()) return "!I couldn't find a number for $who."
-        return if (has(a, Manifest.permission.CALL_PHONE)) {
-            a.startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:+$num")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "Calling $who."
-        } else {
+    private fun call(a: Activity, spoken: String, speaker: Boolean): String {
+        val w = who(a, spoken); if (w.reply.isNotEmpty()) return w.reply
+        val uri = Uri.fromParts("tel", w.number, null)
+        if (!has(a, Manifest.permission.CALL_PHONE)) {
             a.requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 22)
-            a.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$num")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            "Dialer is ready for $who; allow Phone calls so next time I call directly."
+            a.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return "!Allow Phone calls so I can dial for you. For now ${w.name} is ready in the dialer."
         }
+        // Dials straight away, also from the lock screen.
+        @Suppress("MissingPermission")
+        a.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle().apply { putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, speaker) })
+        return "Calling ${w.name}."
     }
 
-    private fun whatsapp(a: Activity, who: String, text: String): String {
-        val num = number(a, who) ?: return needContacts(a, who)
-        if (num.isBlank()) return "!I couldn't find a number for $who."
-        start(a, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$num?text=${Uri.encode(text)}")))
-        return "WhatsApp chat with $who is open with your message."
+    private fun whatsapp(a: Activity, spoken: String, text: String): String {
+        val w = who(a, spoken); if (w.reply.isNotEmpty()) return w.reply
+        start(a, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${w.number.removePrefix("+")}?text=${Uri.encode(text)}")))
+        return "WhatsApp chat with ${w.name} is open with your message."
     }
 
-    @Suppress("DEPRECATION")
-    private fun sms(a: Activity, who: String, text: String): String {
-        val num = number(a, who) ?: return needContacts(a, who)
-        if (num.isBlank()) return "!I couldn't find a number for $who."
-        if (has(a, Manifest.permission.SEND_SMS)) {
-            val sm = if (android.os.Build.VERSION.SDK_INT >= 31) a.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
-            sm.sendMultipartTextMessage("+$num", null, sm.divideMessage(text), null, null)
-            return "Message sent to $who."
-        }
+    private fun sms(a: Activity, spoken: String, text: String): String {
+        val w = who(a, spoken); if (w.reply.isNotEmpty()) return w.reply
+        if (sendSms(a, w.number, text)) return "Message sent to ${w.name}."
         a.requestPermissions(arrayOf(Manifest.permission.SEND_SMS), 23)
-        a.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:+$num")).putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        a.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${w.number}")).putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         return "Message is ready in your SMS app; press send."
+    }
+
+    /** False when Android hasn't given Ultron permission to send texts. */
+    @Suppress("DEPRECATION")
+    fun sendSms(ctx: android.content.Context, number: String, text: String): Boolean {
+        if (ctx.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return false
+        val sm = if (android.os.Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+        sm.sendMultipartTextMessage(number, null, sm.divideMessage(text), null, null)
+        return true
     }
 
     private fun alarm(a: Activity, hour: Int, minute: Int, label: String): String {

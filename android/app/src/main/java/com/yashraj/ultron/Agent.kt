@@ -55,8 +55,7 @@ object Agent {
         try {
             for (step in 1..40) {
                 if (stop) { last = "Okay, I stopped."; break }
-                Thread.sleep(if (step == 1) 400 else 1100) // let the app settle after the previous step
-                val scr = svc.readScreen()
+                val scr = settled(svc)
                 val pkg = scr.optString("pkg")
                 if (UltronAccess.isPrivate(pkg) || SECRET.containsMatchIn(scr.optString("plain"))) {
                     last = "This is a payment or sign-in screen. Please complete it yourself — I don't enter PINs, OTPs or passwords."; break
@@ -71,13 +70,18 @@ object Agent {
                 main.post { chip?.text = "Ultron: ${act.optString("why").ifBlank { kind }.take(50)}  ✕" }
                 val result: String = when (kind) {
                     "tap" -> if (svc.tap(act.optInt("id", -1))) "tapped ${act.optInt("id")}" else "tap failed"
-                    "type" -> if (svc.type(act.optInt("id", -1), act.optString("text"))) "typed" else "type failed"
+                    "type" -> if (!svc.type(act.optInt("id", -1), act.optString("text"))) "type failed"
+                        else if (act.optBoolean("enter")) { Thread.sleep(250); if (svc.enter(act.optInt("id", -1))) "typed and pressed enter" else "typed, enter failed" }
+                        else "typed"
+                    "long_press" -> if (svc.longPress(act.optInt("id", -1))) "long pressed" else "long press failed"
+                    "swipe" -> if (svc.swipe(act.optString("dir", "left"))) "swiped" else "swipe failed"
+                    "home" -> { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME); "went home" }
                     "enter" -> if (svc.enter(act.optInt("id", -1))) "pressed enter" else "enter failed"
                     "scroll" -> if (svc.scroll(act.optString("dir", "down"))) "scrolled" else "scroll failed"
                     "back" -> { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); "went back" }
                     "open_app" -> { val ok = openApp(ctx, act.optString("name")); if (ok) "opened ${act.optString("name")}" else "app not found" }
                     "open_url" -> { openUrl(ctx, act.optString("url")); "opened link" }
-                    "wait" -> { Thread.sleep(1500); "waited" }
+                    "wait" -> { Thread.sleep(900); "waited" }
                     "ask", "confirm" -> {
                         val answer = askUser(ctx, act.optString("say"), kind == "confirm")
                         if (answer == null) { last = "I didn't hear an answer, so I stopped here."; stop = true; "no answer" }
@@ -99,6 +103,21 @@ object Agent {
         }
     }
 
+    /** The screen once it has stopped changing: usually under half a second, never more than about 1.5 s. */
+    private fun settled(svc: UltronAccess): JSONObject {
+        Thread.sleep(250)
+        val end = System.currentTimeMillis() + 1200
+        var scr = svc.readScreen()
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(180)
+            val next = svc.readScreen()
+            val same = next.optInt("count") > 0 && next.optString("pkg") == scr.optString("pkg") && next.optString("plain") == scr.optString("plain")
+            scr = next
+            if (same) break
+        }
+        return scr
+    }
+
     // ---------------- brain ----------------
     private fun post(ctx: Context, body: JSONObject): JSONObject? {
         val key = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("auth", "") ?: return null
@@ -117,7 +136,7 @@ object Agent {
 
     // ---------------- voice ----------------
     private fun say(ctx: Context, text: String, then: () -> Unit) {
-        main.post { CallAssistant.init(ctx); CallAssistant.sayUltron(ctx, text, 5000) { then() } }
+        main.post { CallAssistant.init(ctx); CallAssistant.sayUltron(ctx, text, 2000) { then() } }
     }
 
     /** Speak a question and wait for the answer (offline recognizer, works over other apps). */

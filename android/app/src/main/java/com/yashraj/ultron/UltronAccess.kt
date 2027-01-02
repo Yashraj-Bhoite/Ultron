@@ -189,6 +189,19 @@ class UltronAccess : AccessibilityService() {
         return x.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
     }
 
+    fun longPress(id: Int): Boolean {
+        val x = node(id) ?: return false
+        if (x.isLongClickable && x.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+        val r = android.graphics.Rect(); x.getBoundsInScreen(r)
+        return gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 700)
+    }
+
+    /** Swipe the page sideways, such as to the next photo or story. */
+    fun swipe(dir: String): Boolean {
+        val m = resources.displayMetrics; val y = m.heightPixels / 2f; val a = m.widthPixels * 0.85f; val b = m.widthPixels * 0.15f
+        return if (dir == "right") gesture(b, y, a, y, 250) else gesture(a, y, b, y, 250)
+    }
+
     /** Submit a search box (IME "search/enter"). */
     fun enter(id: Int): Boolean {
         val x = node(id) ?: return false

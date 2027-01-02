@@ -27,4 +27,4 @@ jobs:
           gradle-version: "8.11.1"
       - name: Build debug APK (not published)
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
