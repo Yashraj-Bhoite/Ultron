@@ -282,3 +282,5 @@ body.live #stateLabel { color: #7dffb0; }
 
 .link-row.warn i { background: #ffc857; box-shadow: 0 0 8px #ffc857; }
 .link-row.warn small { color: #ffd98a; }
+.draft textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 10px; border: 1px solid rgb(var(--a) / .35); border-radius: 10px; background: transparent; color: inherit; font: inherit; resize: vertical; }
+.draft .btn { margin-right: 8px; }

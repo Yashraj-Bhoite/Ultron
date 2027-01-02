@@ -6,6 +6,14 @@ import { kvGet } from "../store.js";
 
 export const RISKY = /\b(place (the )?order|proceed to pay|pay(ment)?\b|pay now|buy now|confirm (order|booking|ride|payment)|book (now|ride)|send|post|share|publish|delete|remove account|subscribe|request ride|confirm and pay|slide to pay|swipe to pay)\b/i;
 
+// LinkedIn bans automated access and messaging, so the app-control agent never works inside it.
+const LINKEDIN = { action: "done", say: "LinkedIn doesn't allow automation, so I stopped there to protect your account. You can tap and send it yourself.", why: "never automates LinkedIn" };
+const BROWSER = /chrome|browser|firefox|brave|opera|emmx|duckduckgo/i;
+export function onLinkedIn(screen = {}) {
+  if (/linkedin/i.test(`${screen.pkg || ""} ${screen.app || ""}`)) return true;
+  return BROWSER.test(screen.pkg || "") && (screen.nodes || []).some((n) => /\blinkedin\.com\b/i.test(`${n.text || ""} ${n.desc || ""}`));
+}
+
 const SYSTEM = `You operate the owner's Android phone for him, one step at a time, through what's on screen.
 You get: his goal, the steps so far (with results, including his spoken answers), and the current screen as numbered elements (id, text/desc/hint, click, edit, scroll, y = vertical position). Sometimes a screenshot.
 Reply with ONE JSON object, no prose:
@@ -26,6 +34,7 @@ export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
   if (!authorized(req, res)) return;
   const { goal = "", history = [], screen = {}, image = "", step = 1 } = await body(req);
+  if (onLinkedIn(screen)) return send(res, 200, LINKEDIN);
   const about = clip(String((await kvGet("about_me").catch(() => "")) || ""), 600);
   const nodes = (screen.nodes || []).slice(0, 160);
   const parts = [];
@@ -47,6 +56,7 @@ export default async function handler(req, res) {
 /** Server-side safety net: an order/pay/send tap without his "yes" becomes a confirm question. */
 export function guard(act, nodes, history) {
   const a = { ...act, action: String(act?.action || "fail") };
+  if ((a.action === "open_app" || a.action === "open_url") && /linked\s*-?in/i.test(`${a.name || ""} ${a.url || ""}`)) return LINKEDIN;
   if (a.action === "tap" || a.action === "enter") {
     const n = nodes.find((x) => x.id === Number(a.id)) || {};
     const label = `${n.text || ""} ${n.desc || ""}`;

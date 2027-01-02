@@ -218,6 +218,28 @@ function addAction(url) {
   b.onclick = () => openUrl(url, true);
   $("feed").appendChild(b); $("feed").scrollTop = $("feed").scrollHeight;
 }
+// A message he can edit and copy. He pastes and sends it himself.
+function showDraft(d) {
+  const box = document.createElement("div"); box.className = "msg model draft";
+  const t = document.createElement("textarea"); t.value = d.text || ""; t.rows = 7; t.setAttribute("aria-label", `Message${d.name ? ` to ${d.name}` : ""}`);
+  const copy = document.createElement("button"); copy.className = "btn primary sm"; copy.textContent = "Copy message";
+  copy.onclick = async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(t.value); ok = true; } catch { t.focus(); t.select(); try { ok = document.execCommand("copy"); } catch { /* below */ } }
+    toast(ok ? "Copied. Paste it in LinkedIn and send it yourself." : "Couldn't copy. Press and hold the text to copy it.");
+  };
+  box.append(t, copy);
+  if (d.name) {
+    const sent = document.createElement("button"); sent.className = "btn ghost sm"; sent.textContent = "I sent it";
+    sent.onclick = async () => {
+      sent.disabled = true;
+      try { const r = await api("/api/tool", { name: "client_leads", args: { action: "update", name: d.name, status: "contacted" } }); toast(String(r.result)); }
+      catch (e) { sent.disabled = false; toast(e.message); }
+    };
+    box.append(sent);
+  }
+  $("feed").appendChild(box); $("feed").scrollTop = $("feed").scrollHeight;
+}
 // ---------------- "what's this song?" ----------------
 const SONG_RE = /\b(what('?s| is) (this|that|the) song|which song is (this|playing)|(identify|recogni[sz]e|find|search|play) (this|the|that) song|name (of )?(this|that) song|song (ka )?naam|ye (kaun ?sa|konsa) (gaana|song))\b/i;
 let lastSong = null; // { video, at } or { miss: true, at }
@@ -576,7 +598,7 @@ async function liveApprove(ok) {
 }
 function liveAction(a) {
   // These need the microphone, camera or screen: leave live mode first, then hand over.
-  if (a.agent || a.song || a.camera || a.translate || a.screen) { setTimeout(() => { stopLive(true); setTimeout(() => runAction(a), 400); }, 2500); return; }
+  if (a.agent || a.song || a.camera || a.translate || a.screen || a.endLive) { setTimeout(() => { stopLive(true); setTimeout(() => runAction(a), 400); }, 2500); return; }
   runAction({ ...a, leave: false });
 }
 
@@ -604,10 +626,10 @@ setInterval(() => {
 }, 2000);
 
 // ---------------- your screen ----------------
-async function screenFlow(question) {
+async function screenFlow(question, client = false) {
   if (busy) return;
   busy = true; if (awake()) touch();
-  let reply;
+  let reply, draft = null;
   try {
     const shot = JSON.parse(NATIVE?.screen?.() || '{"error":"app"}');
     if (shot.error === "off") reply = "To see your screen I need the Screen and typing helper. Open settings, Control Center, and tap Fix next to it, then switch Ultron on.";
@@ -615,13 +637,14 @@ async function screenFlow(question) {
     else if (shot.error) reply = "I didn't catch the screen. Open the app you want me to see, then say Ultron and ask again.";
     else {
       setState("thinking", "READING SCREEN", shot.app || ""); typing(true);
-      const out = await api("/api/vision", { screen: { app: shot.app, text: shot.text }, image: shot.image || "", question, lang: prefs.lang === "hindi" ? "hindi" : "english" });
-      reply = out.reply || "I couldn't make sense of that screen.";
+      const out = await api("/api/vision", { screen: { app: shot.app, text: shot.text }, image: shot.image || "", question, client, lang: prefs.lang === "hindi" ? "hindi" : "english" });
+      reply = out.reply || "I couldn't make sense of that screen."; draft = out.draft || null;
     }
   } catch (e) { reply = e.message; }
   typing(false);
   store.history = [...store.history, { role: "user", text: question || "What's on my screen?" }, { role: "model", text: reply }];
   add("model", reply, { animate: true }); logEvent(`screen: ${reply.slice(0, 50)}`);
+  if (draft) showDraft(draft);
   busy = false;
   await say(reply);
   if (awake()) { touch(); if (NATIVE) listenSoon(); }
@@ -678,7 +701,8 @@ function playLastSong(text) {
 function runAction(a) {
   if (a.song) return void songFlow();
   if (a.camera) return void lookFlow(a.question);
-  if (a.screen) return void screenFlow(a.question);
+  if (a.screen) return void screenFlow(a.question, Boolean(a.client));
+  if (a.draft) return showDraft(a.draft);
   if (a.agent) {
     const r = NATIVE?.agent ? String(NATIVE.agent(a.agent)) : "!app";
     if (r === "!off") { const m = "To use apps for you, switch on the Screen and typing helper: settings, Control Center, Fix."; add("model", m, { err: true }); say(m); }

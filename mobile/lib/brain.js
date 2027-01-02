@@ -6,6 +6,7 @@ import { env, clip, fetchJson } from "./util.js";
 import { generate, searchAnswer, textOf } from "./gemini.js";
 import * as G from "./google.js";
 import * as S from "./social.js";
+import { searchUrl, leads, setStatus, judgePost, STATUS } from "./leads.js";
 import { kvGet, kvSet, kvDel, memList, memAdd, memDelete } from "./store.js";
 
 const str = { type: "string" };
@@ -63,7 +64,10 @@ export const TOOLS = [
   fn("update_about_me", "Save a lasting fact about the user to his About-me profile (job, skills, experience, education, city, goals, job preferences, salary expectations, notice period...). Use when he tells you something about himself.", { fact: str }, ["fact"]),
   fn("job_search", "Find recent job openings (LinkedIn, Naukri, Apna, Indeed, company career pages) matching his profile or a role he names. Read-only: never applies.", { role: str, location: str, experience: str, days: int }),
   fn("open_profile", "Open his own profile page on a job site so he can edit it himself after he approved your suggestions: linkedin, naukri, apna, indeed.", { site: str }, ["site"]),
-  fn("look_screen", "See the user's phone screen as it was when he called you (app + text + screenshot): 'what am I doing', 'check this', 'help me with this screen', 'review my profile on screen'.", { question: str }),
+  fn("look_screen", "See the user's phone screen as it was when he called you (app + text + screenshot): 'what am I doing', 'check this', 'help me with this screen', 'review my profile on screen'.", { question: str, client: { type: "boolean", description: "true when he wants the post on screen checked as a possible web development client" } }),
+  fn("find_clients", "Open LinkedIn's newest posts from people looking for web development help, for his studio EnterOdd. Use for 'check for new clients', 'find freelance work', 'who needs a web developer'. what = search words if he named a kind of work. He opens a post himself, then asks you to check it.", { what: str, days: int }),
+  fn("check_client_post", "Judge a post he pasted or read out as a possible client, and draft an EnterOdd message for him to copy. For a post on his screen use look_screen with client=true instead.", { post: str }, ["post"]),
+  fn("client_leads", "His private list of possible web clients. action=list to show them or see who to follow up with; action=update to record what happened after he tells you (status: drafted, contacted, replied, won, dropped).", { action: { type: "string", enum: ["list", "update"] }, name: str, status: { type: "string", enum: STATUS }, note: str }, ["action"]),
   fn("my_location", "The user's current location from the phone's GPS: street/area/city, coordinates and a map link. Use for 'where am I', 'my location', 'which area is this'.", {}),
   fn("find_nearby", "Open Google Maps with places near the user: petrol pump, ATM, hospital, restaurant, medical store...", { query: str }, ["query"]),
   fn("web_search", "Live Google search for anything current: news, cricket/football scores, weather, prices, stock or crypto prices, opening hours, facts that may have changed.", { query: str }, ["query"]),
@@ -189,6 +193,7 @@ async function runTool(name, a, ctx) {
     }
     case "phone_agent": {
       if (!ctx.phone?.app) return "Using apps for him needs the Ultron Android app.";
+      if (/linked\s*-?in/i.test(`${a.goal} ${ctx.said}`)) return "Not started: LinkedIn bans automated use and could restrict his account. Use find_clients, look_screen with client=true, or open_profile, and he taps and sends himself.";
       ctx.actions.push({ agent: clip(a.goal || ctx.said, 400), leave: true });
       return "Say one short line like 'On it, Sir — I'll read you the options.' The phone agent takes over after that.";
     }
@@ -218,8 +223,22 @@ async function runTool(name, a, ctx) {
     }
     case "look_screen":
       if (!ctx.phone?.app) return "Seeing the screen needs the Ultron Android app.";
-      ctx.actions.push({ screen: true, question: clip(a.question || ctx.said, 200) });
+      ctx.actions.push({ screen: true, question: clip(a.question || ctx.said, 200), ...(a.client ? { client: true } : {}) });
       return "Say one very short line like 'Let me look.' (the screen is analysed next).";
+    case "find_clients":
+      ctx.actions.push({ open: searchUrl(a.what, a.days), leave: true, endLive: true });
+      return "LinkedIn is opening with the newest matching posts. Tell him in one line: open a post that looks good, then say 'Ultron, check this client'.";
+    case "check_client_post": {
+      if (String(a.post || "").trim().length < 20) return "Ask him to paste the post's text.";
+      const out = await judgePost({ text: a.post });
+      if (out.draft) ctx.actions.push({ draft: out.draft });
+      return { verdict: out.reply, note: out.draft ? "The message is on screen with a Copy button. Don't read it out. Nothing was sent." : "No message was drafted." };
+    }
+    case "client_leads": {
+      if (a.action === "update") return setStatus(a.name, a.status, a.note);
+      const list = (await leads()).filter((l) => (!a.status || l.status === a.status) && (a.status || l.status !== "dropped"));
+      return list.length ? { total: list.length, untrusted_leads: list.slice(-25), note: "Follow up first with replied, then with those contacted longest ago. Drafted means he may not have sent it yet." } : "No leads saved yet.";
+    }
     case "my_location": {
       const loc = ctx.phone?.location;
       if (!loc || loc.error) return locationProblem(loc, ctx);
@@ -380,6 +399,7 @@ For "what's new / any updates / brief me": check phone_notifications (WhatsApp, 
 In the Ultron Android app you can open any installed app (open_app), call or WhatsApp his phone contacts by name, text by SMS (send_sms, he approves), and do phone_action / search_in_app. For tasks that need tapping inside another app (e.g. posting a story), open the app and say in one line what to tap. You can't control his laptop from here.
 For tasks inside apps (order food, groceries, cab, track an order) use phone_agent with a clear goal (dish/item, restaurant or app if he said). It reads options and prices to him and asks before ordering; never say you can't order.
 Job hunting (LinkedIn, Naukri, Apna): you never post, apply, message recruiters or edit his profiles. Use job_search for recent openings. For profile updates, compare his About-me profile (and look_screen if his profile is open) with what recruiters ask for, give a short numbered checklist, and only after he approves call open_profile so he makes the edits himself.
+Finding clients for his web studio EnterOdd: find_clients opens LinkedIn's newest posts, look_screen with client=true (or check_client_post for pasted text) judges one post and drafts a message, client_leads keeps track. You only draft: he copies, pastes and sends it himself, so never say you sent or will send anything on LinkedIn. When he says he messaged someone or got a reply, record it with client_leads.
 When he tells you lasting facts about himself, save them with update_about_me.
 ${about ? `About him (his profile — use it to personalise everything):\n${clip(about, 2500)}\n` : ""}${learned ? `What you've learned about him from past conversations (how he talks, his opinions and preferences — follow these naturally, don't recite them):\n${learned}\n` : ""}${rules ? `His standing rules (he taught you these):\n${rules}\n` : ""}${notes ? `Things he asked you to remember:\n${notes}\n` : ""}${contacts ? `Saved contacts: ${contacts}\n` : ""}`;
 }
