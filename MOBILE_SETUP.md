@@ -71,6 +71,10 @@ Ways to talk to it:
 5. Copy the **Client ID** and **Client secret** into Vercel as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then redeploy.
 6. In the app, go to **⚙ → Connect Google** and pick your account. On the warning screen, tap **Advanced → Go to Ultron** and allow access.
 
+**More Gmail accounts:** tap the same button again and pick another account. Ultron then searches and follows all of them. Calendar and YouTube use the first one. If the Google app is still in "Testing", add each address as a test user first (step 3).
+
+**Reply drafts:** Ultron writes drafts for new mail from people and leaves them in Gmail › Drafts. It never sends them. Switch this off under **⚙ → Connections**.
+
 ## 5. Telegram (5 min, optional)
 1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token. It goes in Vercel as `TELEGRAM_BOT_TOKEN`.
 2. Message your new bot once. Then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser.
