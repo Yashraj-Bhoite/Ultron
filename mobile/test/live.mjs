@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(/\r/g, "");
 const code = src.slice(src.indexOf("// ---------------- Live voice"), src.indexOf("// ---------------- your screen"));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Wait for the condition itself, not a guessed delay, so a busy computer can't fail the test.
+const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await wait(5); };
 const sockets = [], confirms = [], jobs = {}; let refuse = () => false;
 class WebSocket {
   constructor() { this.readyState = 0; this.sent = []; sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen(); }, 1); }
@@ -44,7 +46,7 @@ assert.deepEqual(confirms, [{ id: "A", ok: true }]); assert.equal($("confirmText
 await live.liveCard(false); assert.deepEqual(confirms[1], { id: "B", ok: false }); assert.equal($("confirm").hidden, true);
 
 // connection limit: same conversation continues on a new socket, and the slow task still answers
-ws.push({ sessionResumptionUpdate: { resumable: true, newHandle: "H" } }); ws.push({ goAway: { timeLeft: "50s" } }); await wait(20);
+ws.push({ sessionResumptionUpdate: { resumable: true, newHandle: "H" } }); ws.push({ goAway: { timeLeft: "50s" } }); await until(() => L.ws !== ws && !L.resuming);
 const ws2 = sockets.at(-1); assert.notEqual(ws2, ws); assert.equal(ws2.sent[0].setup.sessionResumption.handle, "H"); assert.equal(L.ws, ws2);
 jobs.slow({ result: "s" }); await wait(5); assert.deepEqual(tools(ws2).map((x) => x.id), ["1"]);
 
@@ -54,7 +56,7 @@ jobs.gone({ result: "x" }); await wait(5); assert.ok(!tools(ws2).some((x) => x.i
 
 // the resume is refused: a new conversation starts, and a finished task is told as text, not as an unknown id
 ws2.push({ toolCall: { functionCalls: [{ id: "10", name: "late" }] } }); await wait(5);
-refuse = (s) => Boolean(s.sessionResumption.handle) || s.model.includes("live-1"); ws2.drop(1006); await wait(60);
+refuse = (s) => Boolean(s.sessionResumption.handle) || s.model.includes("live-1"); ws2.drop(1006); await until(() => L.ws && L.ws !== ws2 && !L.resuming);
 const ws3 = sockets.at(-1); assert.equal(L.ws, ws3); assert.match(ws3.sent[0].setup.model, /2\.5/);
 assert.equal(ws3.sent[0].setup.tools[0].functionDeclarations[0].behavior, "NON_BLOCKING");
 jobs.late({ result: "late result" }); await wait(5);
