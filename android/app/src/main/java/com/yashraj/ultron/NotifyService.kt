@@ -92,6 +92,7 @@ class NotifyService : NotificationListenerService() {
         val text = messages(x) ?: (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         if (title.isBlank() && text.isBlank()) return
         add(Item(sbn.key, sbn.packageName, label(sbn.packageName), title.take(120), text.take(600), sbn.postTime))
+        if (System.currentTimeMillis() - sbn.postTime < 60_000) MailDrafts.onMail(this, sbn.packageName)
         n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }?.let { act ->
             synchronized(Companion) {
                 replies.remove(sbn.key); replies[sbn.key] = Triple(label(sbn.packageName), title.take(120), act)

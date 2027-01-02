@@ -21,11 +21,12 @@ export const TOOLS = [
   fn("forget", "Delete a memory item by its id (get ids from recall). Only when the user asks to forget/delete it.", { id: int }, ["id"]),
   fn("save_contact", "Save a contact name and phone number (with country code) to memory.", { name: str, phone: str }, ["name", "phone"]),
   // gmail
-  fn("gmail_search", "Search the user's Gmail. Uses Gmail search syntax, e.g. 'is:unread', 'from:amazon newer_than:7d', 'in:inbox'.", { query: str, max: int }),
+  fn("gmail_search", "Search the user's Gmail, in all his connected accounts at once. Uses Gmail search syntax, e.g. 'is:unread', 'from:amazon newer_than:7d', 'in:inbox'. account = part of one address, only when he names one.", { query: str, max: int, account: str }),
   fn("gmail_read", "Read one email by id.", { id: str }, ["id"]),
   fn("gmail_organize", "Label, archive or mark emails read (reversible). ids come from gmail_search.", { ids: { type: "array", items: str }, label: str, archive: { type: "boolean" }, mark_read: { type: "boolean" } }, ["ids"]),
   fn("gmail_trash", "Prepare moving emails to Trash. The user must confirm.", { ids: { type: "array", items: str }, why: str }, ["ids"]),
-  fn("gmail_send", "Prepare an email to send. The user must confirm.", { to: str, subject: str, body: str }, ["to", "subject", "body"]),
+  fn("gmail_draft", "Save a draft in Gmail for him to check and send himself. To answer an email pass reply_to_id (from gmail_search); otherwise to and subject.", { reply_to_id: str, to: str, subject: str, body: str, account: str }, ["body"]),
+  fn("gmail_send", "Prepare an email to send. The user must confirm. account = part of the address to send from, only when he names one.", { to: str, subject: str, body: str, account: str }, ["to", "subject", "body"]),
   // calendar
   fn("calendar_list", "List the user's upcoming Google Calendar events.", { days: int }),
   fn("calendar_add", "Add an event to the user's calendar. start/end like 2026-12-05T15:00 (user's local time).", { title: str, start: str, end: str, description: str }, ["title", "start"]),
@@ -91,7 +92,7 @@ const CONFIRM = {
   send_sms: { run: async (a) => ({ reply: `Sending your message to ${a.to}.`, actions: [{ native: { type: "sms", name: a.to, text: a.text } }] }),
     say: (a) => `Text ${a.to}: "${clip(a.text, 300)}"` },
   gmail_trash: { run: (a) => G.gmailTrash(a.ids || []), say: (a) => `Move ${(a.ids || []).length} email(s) to Trash${a.why ? ` (${clip(a.why, 80)})` : ""}` },
-  gmail_send: { run: (a) => G.gmailSend(a), say: (a) => `Send email to ${a.to}: "${clip(a.subject, 80)}"\n\n${clip(a.body, 600)}` },
+  gmail_send: { run: (a) => G.gmailSend(a), say: (a) => `Send email${a.account ? ` from ${a.account}` : ""} to ${a.to}: "${clip(a.subject, 80)}"\n\n${clip(a.body, 600)}` },
   instagram_send_dm: { run: (a) => S.igSendDm(a), say: (a) => `Send this Instagram DM: "${clip(a.text, 300)}"` },
   instagram_reply: { run: (a) => S.igReply(a), say: (a) => `Reply on Instagram: "${clip(a.text, 300)}"` },
   instagram_post_photo: { run: (a) => S.igPostPhoto(a), say: (a) => `Post this photo on Instagram with caption: "${clip(a.caption, 300)}"` },
@@ -130,7 +131,8 @@ async function runTool(name, a, ctx) {
       if (digits(a.phone).length < 8) return "That number looks too short; include the country code.";
       await memAdd("contact", clip(a.name, 60), { phone: `+${digits(a.phone)}` });
       return `Saved ${a.name}.`;
-    case "gmail_search": return G.gmailSearch(a.query || "in:inbox", a.max || 8);
+    case "gmail_search": return G.gmailSearch(a.query || "in:inbox", a.max || 8, a.account || "");
+    case "gmail_draft": return G.gmailDraft(a);
     case "gmail_read": return G.gmailRead(a.id);
     case "gmail_organize": return G.gmailOrganize(a);
     case "calendar_list": return G.calendarList(a.days || 1);

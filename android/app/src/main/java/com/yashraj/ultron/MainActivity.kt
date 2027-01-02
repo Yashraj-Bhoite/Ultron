@@ -511,6 +511,7 @@ class MainActivity : Activity() {
                 else { unmuteEarcons(); main.postDelayed({ if (!Agent.running) WakeService.instance?.resumeWake() }, 500) }
             }
         }
+        @JavascriptInterface fun setAutoDraft(on: Boolean) { prefs.edit().putBoolean("autoDraft", on).apply() }
         @JavascriptInterface fun setGrammar(on: Boolean) { prefs.edit().putBoolean("grammar", on).apply() }
         /** The Accessibility switch itself (even if Android hasn't started the helper yet). */
         private fun accessSwitchOn(): Boolean {

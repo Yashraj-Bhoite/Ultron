@@ -6,7 +6,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 // ---------------- settings ----------------
 const DEFAULTS = {
-  bgWake: true, accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
+  autoDraft: true, bgWake: true, accent: "cyan", chips: true, calm: false, title: "Sir", haptics: true, sounds: true,
   speak: true, voice: "", rate: 1, pitch: 0.75, recLang: "en-IN", autoSend: true,
   cloudVoice: true, tVoice: "en-US-ChristopherNeural", depth: -12, tRate: -6, fx: 1,
   wake: "ultron, hey ultron", follow: 60, autoHF: false, greet: true, voiceConfirm: true,
@@ -1396,9 +1396,31 @@ function renderLinks(s) {
   ];
   $("links").innerHTML = rows.map(([n, on, sub]) =>
     `<div class="link-row ${on ? "on" : ""}"><i></i><b>${esc(n)}</b><small>${esc(sub || (on ? "On" : "Off"))}</small></div>`).join("");
-  $("connectGoogle").textContent = s?.google ? "Reconnect Google" : "Connect Google · Gmail, Calendar, YouTube";
+  $("connectGoogle").textContent = s?.google ? "Add or reconnect a Google account" : "Connect Google · Gmail, Calendar, YouTube";
+  renderAccounts(s?.accounts || []);
   $("connectIG").textContent = s?.instagram ? "Reconnect Instagram" : "Connect Instagram";
 }
+function renderAccounts(list) {
+  $("mailAccounts").innerHTML = list.map((a) => `<div class="link-row ${a.ok ? "on" : ""}"><i></i><b>${esc(a.email)}</b><small>${a.ok ? (a.main ? "Main · Calendar, YouTube" : "Gmail") : "Sign in again"}</small>${a.main ? "" : `<button class="btn ghost" data-drop="${esc(a.email)}">Remove</button>`}</div>`).join("");
+  $$("[data-drop]").forEach((b) => (b.onclick = async () => {
+    if (!confirm(`Stop following ${b.dataset.drop}? Nothing in that mailbox is deleted.`)) return;
+    try { const r = await api("/api/mail", { op: "remove", email: b.dataset.drop }); if (r.error) toast(r.error); else renderAccounts(r.accounts); } catch (e) { toast(e.message); }
+  }));
+}
+
+// New mail in every account: reply drafts are prepared when Ultron opens (and on the phone when Gmail notifies).
+async function checkMail() {
+  if (!prefs.autoDraft || !store.pw || isKilled()) return;
+  const last = Number(localStorage.getItem("ultron_mail") || 0);
+  if (Date.now() - last < 15 * 60000) return;
+  localStorage.setItem("ultron_mail", String(Date.now()));
+  try {
+    const { drafts = [] } = await api("/api/mail", { op: "check" });
+    if (drafts.length) add("model", `Reply drafts are ready in Gmail › Drafts. Check them before you send:\n${drafts.map((d) => `• ${d.from}: ${d.gist}${d.account ? ` (${d.account})` : ""}`).join("\n")}`);
+  } catch (e) { logEvent(`mail: ${e.message.slice(0, 60)}`); }
+}
+setTimeout(checkMail, 6000);
+
 function renderDiag() {
   const rows = { "Last model": diag.model, "Response time": diag.ms, "Tools used": diag.tools, Google: diag.google,
     Memory: diag.memory, Voices: `${voices.length} available`, "Speech input": NATIVE ? "Android recognizer" : SR ? "supported" : "not supported",
@@ -1626,6 +1648,7 @@ function syncNative() {
   if (!NATIVE) return;
   NATIVE.setAuth?.(store.pw);
   NATIVE.setGrammar?.(Boolean(prefs.grammar));
+  NATIVE.setAutoDraft?.(Boolean(prefs.autoDraft));
   NATIVE.setBargeIn?.(Boolean(prefs.bargeIn));
   NATIVE.setVoice?.(prefs.tVoice, Number(prefs.depth) || -12, Number(prefs.tRate) || -6, prefs.title || "Sir");
 }
