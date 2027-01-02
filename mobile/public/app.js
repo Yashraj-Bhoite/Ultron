@@ -43,11 +43,16 @@ function toast(text) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2400);
 }
 function buzz(ms = 12) { if (prefs.haptics && navigator.vibrate) navigator.vibrate(ms); }
-let actx;
+let actx, actxRest;
+// An open audio output keeps the phone's sound hardware awake even in silence, so close it a few seconds after the last sound.
+function restAudio() {
+  clearTimeout(actxRest);
+  actxRest = setTimeout(() => { if (speaking) restAudio(); else if (actx?.state === "running") actx.suspend().catch(() => {}); }, 5000);
+}
 function chime(kind) {
   if (!prefs.sounds) return;
   try {
-    actx ||= new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx();
     const notes = { wake: [660, 990], listen: [880], done: [990, 660], error: [220, 180], sleep: [520, 390] }[kind] || [800];
     notes.forEach((f, i) => {
       const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + i * 0.09;
@@ -77,6 +82,7 @@ function applyTheme() {
   document.body.classList.toggle("calm", prefs.calm);
   document.body.classList.toggle("no-chips", !prefs.chips);
   $("brainLabel").textContent = prefs.brain.toUpperCase();
+  wakeOrb();
 }
 
 // ---------------- reactor (canvas) ----------------
@@ -88,18 +94,26 @@ const PTS = Array.from({ length: NPTS }, (_, i) => {
   return [Math.cos(th) * r, y, Math.sin(th) * r, Math.random() * 6.28];
 });
 function setState(s, label, caption) {
+  if (s !== R.state) wakeOrb();
   R.state = s;
   $("stateLabel").textContent = label;
   if (caption !== undefined) { $("caption").textContent = caption; $("caption").classList.toggle("dim", s === "idle"); }
   $("micBtn").classList.toggle("live", s === "listening");
 }
-let lastFrame = 0;
+// The orb draws 24 times a second while talking and 12 while asleep, and holds still when nobody is looking at it:
+// 20 s after the last touch or change, behind settings, when Ultron is off, or in the background.
+// The wait between frames is a timer, so the phone isn't woken for every screen refresh (60-120 a second).
+const ORB_REST_MS = 20000;
+let orbMoved = performance.now(), orbTimer = 0;
+const orbResting = (now) => document.hidden || !$("sheet").hidden || document.body.classList.contains("killed")
+  || (R.state === "idle" && now - orbMoved > ORB_REST_MS);
+function orbNext(ms) { clearTimeout(orbTimer); orbTimer = setTimeout(() => requestAnimationFrame(draw), ms); }
+function wakeOrb() { orbMoved = performance.now(); orbNext(0); }
+addEventListener("pointerdown", wakeOrb, { passive: true });
 function draw(now) {
-  requestAnimationFrame(draw);
-  if (document.hidden) return;
+  if (orbResting(now)) { clearTimeout(orbTimer); orbTimer = setTimeout(() => draw(performance.now()), 1000); return; }
   const idle = R.state === "idle" || prefs.calm;
-  if (now - lastFrame < (idle ? 83 : 33)) return; // 12 fps asleep, 30 fps only while talking: cool and light on battery
-  lastFrame = now;
+  orbNext(idle ? 75 : 34);
   const dpr = Math.min(devicePixelRatio || 1, NATIVE ? 1.25 : 1.5);
   const w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
@@ -170,7 +184,7 @@ function draw(now) {
   core.addColorStop(0, `rgba(255,255,255,${0.75 + L * 0.2})`); core.addColorStop(0.25, c(0.65)); core.addColorStop(1, c(0));
   cx.fillStyle = core; cx.beginPath(); cx.arc(X, Y, base * (0.6 + L * 0.25), 0, Math.PI * 2); cx.fill();
 }
-requestAnimationFrame(draw);
+wakeOrb();
 
 // ---------------- clock ----------------
 function tick() {
@@ -481,9 +495,9 @@ async function liveMic() {
   const src = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, "ultron-mic");
   node.port.onmessage = (e) => {
     const f = e.data, ws = live.ws;
-    let sum = 0; const i16 = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); i16[i] = v * 0x7fff; sum += v * v; }
-    if (Math.sqrt(sum / f.length) > 0.03) live.last = Date.now();
+    const i16 = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) i16[i] = Math.max(-1, Math.min(1, f[i])) * 0x7fff;
+    // Only words (liveMessage) keep the conversation open. Loudness used to, so a fan or traffic held the mic, screen and network on.
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64of(i16.buffer), mimeType: "audio/pcm;rate=16000" } } }));
   };
   src.connect(node);
@@ -614,6 +628,7 @@ function stopLive(quiet = false) {
   live.ws = null; live.opening = null; live.running.clear();
   if (live.pending.length) { live.pending = []; livePending(); }
   liveHush();
+  live.pctx?.suspend?.().catch(() => {});
   if (live.mic) { live.mic.stream.getTracks().forEach((t) => t.stop()); live.mic.ctx.close().catch(() => {}); live.mic = null; }
   document.body.classList.remove("live");
   NATIVE?.liveMode?.(false);
@@ -807,6 +822,7 @@ function warmUp() {
 function audioCtx() {
   actx ||= new (window.AudioContext || window.webkitAudioContext)();
   if (actx.state === "suspended") actx.resume().catch(() => {});
+  restAudio();
   return actx;
 }
 // Phones only allow sound after a tap: unlock audio on the first touch anywhere.
@@ -1475,9 +1491,9 @@ async function checkUpdate() {
 
 // ---------------- wake word: modes + training (Android app) ----------------
 const MODE_NOTE = {
-  smart: "Recommended. Listens in the background and on the lock screen. Pauses by itself if the phone gets warm, the battery drops below 25%, or Battery Saver is on.",
+  smart: "Recommended. Listens while the screen is on, for 10 minutes after it goes off, and while charging. Then it rests to save battery until you turn the screen on. Also pauses if the phone gets warm, the battery drops below 25%, or Battery Saver is on.",
   screen: "Lowest battery. Listens only while the screen is on (and while charging).",
-  always: "Listens all the time, even on low battery. Still pauses if the phone gets warm.",
+  always: "Listens all the time, even with the screen off for hours. Uses the most battery. Still pauses if the phone gets warm.",
   off: "Wake word off. Tap the core or use the mic button to talk.",
 };
 function engineText(st) {
@@ -1500,8 +1516,7 @@ function renderWake() {
   $("retryWake").hidden = ok || /Setting up/.test(txt);
   const mode = s.wakeMode || "smart";
   $("retryWake").onclick = () => { NATIVE?.retryWake?.(); toast("Retrying setup…"); setTimeout(renderWake, 800); };
-setInterval(() => { if (NATIVE && !$("sheet").hidden && $$(".panel.on")[0]?.dataset.panel === "listen") renderWake(); }, 1500);
-$$("#wakeModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $$("#wakeModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
   $("wakeModeNote").textContent = MODE_NOTE[mode] || "";
   const ph = s.phrases || [];
   $("wakeLearned").innerHTML = ph.length
@@ -1509,6 +1524,8 @@ $$("#wakeModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode
     : "";
   const r = $("resetWake"); if (r) r.onclick = (e) => { e.preventDefault(); NATIVE.clearWakePhrases(); renderWake(); toast("Voice training cleared"); };
 }
+// One timer only, outside renderWake: inside it, every refresh started another one and they multiplied.
+setInterval(() => { if (NATIVE && !$("sheet").hidden && $$(".panel.on")[0]?.dataset.panel === "listen") renderWake(); }, 1500);
 $$("#wakeModeSeg button").forEach((b) => (b.onclick = () => { NATIVE?.setWakeMode(b.dataset.mode); buzz(8); setTimeout(renderWake, 150); }));
 const COMMON = /^(the|a|an|and|on|i|you|yes|no|ok|okay|hello|hi|hey|what|is|it|to|of|in|that|this)$/;
 $("trainWake").onclick = async () => {

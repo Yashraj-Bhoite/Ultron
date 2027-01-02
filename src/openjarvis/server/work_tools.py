@@ -513,6 +513,7 @@ def _call_watcher() -> None:
     _calllog("call watcher started")
     beat = time.time()
     stamp = _server_code_stamp()
+    turn = 0
     with auto.UIAutomationInitializerInThread():
         while True:
             # Self-update: when any server file changes (an Ultron update), exit; the desktop
@@ -528,7 +529,9 @@ def _call_watcher() -> None:
                 if time.time() - beat > 600:
                     beat = time.time()
                     _calllog(f"alive; Phone Link windows: {len(_phone_windows())}")
-                _log_new_toplevels()
+                if turn % 10 == 0:
+                    _log_new_toplevels()  # diagnostics only
+                turn += 1
                 ui = _call_ui()
                 if ui and not _BOX["present"]:
                     _calllog(f"sees call box: caller={ui['caller']!r} buttons={sorted(ui['buttons'])}")
@@ -550,7 +553,7 @@ def _call_watcher() -> None:
                     import traceback
 
                     _calllog(f"ERROR {exc!r}\n{traceback.format_exc()}")
-            time.sleep(0.4)
+            time.sleep(0.4)  # quick, so a ringing call is announced at once
 
 
 def _email_uids(args: dict[str, Any]) -> tuple[str, list[bytes]]:

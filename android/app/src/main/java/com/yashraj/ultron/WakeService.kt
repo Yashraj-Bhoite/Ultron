@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
@@ -47,6 +48,7 @@ class WakeService : Service() {
         private const val NOTE_ID = 7
         private const val MODEL_NAME = "vosk-model-small-en-in-0.4"
         private const val READY = ".ready"
+        private const val REST_AFTER_MS = 10 * 60_000L // smart mode: rest this long after the screen goes off
         private val MODEL_URLS = listOf(
             "https://ultron-mobile-seven.vercel.app/models/$MODEL_NAME.zip", // Ultron's own site (fast)
             "https://alphacephei.com/vosk/models/$MODEL_NAME.zip",            // original source
@@ -92,7 +94,7 @@ class WakeService : Service() {
                 .putString("wakePhrases", org.json.JSONArray(list.distinct().takeLast(8)).toString()).apply()
         }
 
-        /** smart = listen while the screen is on or charging; always; off */
+        /** smart = screen on, charging, or up to 10 minutes after the screen went off; screen; always; off */
         fun mode(ctx: Context): String = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getString("wakeMode", "smart") ?: "smart"
         // Ways the offline model writes "Ultron" (it isn't a dictionary word).
         private val WAKE = Regex("\\b(ultra ?on|ultron|ultra|altron|alter ?on|all ?tron|electron|ultan|ulton|alton|ultra one|old ron|ultron's)\\b")
@@ -160,7 +162,20 @@ class WakeService : Service() {
     @Volatile private var conversation = false // the app is talking with the user: don't take the mic
     private var phrases: Set<String> = emptySet()
     private val screenRx = object : android.content.BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) { main.post { evaluate() } }
+        override fun onReceive(c: Context?, i: Intent?) {
+            main.post {
+                if (i?.action == Intent.ACTION_SCREEN_ON) micFails = 0
+                watchScreen(); evaluate()
+            }
+        }
+    }
+    // Listening keeps the processor awake, so hours of it with the screen off is what drains the battery.
+    private var screenOffAt = 0L // 0 = screen is on
+    @Volatile private var micFails = 0
+    private val restLater = Runnable { evaluate() }
+    private fun watchScreen() {
+        if (getSystemService(PowerManager::class.java)?.isInteractive == true) { screenOffAt = 0L; main.removeCallbacks(restLater) }
+        else if (screenOffAt == 0L) { screenOffAt = SystemClock.elapsedRealtime(); main.removeCallbacks(restLater); main.postDelayed(restLater, REST_AFTER_MS + 1000) }
     }
 
     /** Why the listener should rest right now (null = fine to listen). Charging always allows it. */
@@ -171,17 +186,22 @@ class WakeService : Service() {
         val interactive = pm?.isInteractive == true
         if (Build.VERSION.SDK_INT >= 29 && (pm?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE)
             return "Cooling down — phone is warm, wake word paused for a bit"
+        val m = mode(this)
+        if (m == "off") return "Wake word off" // also while charging
         if (charging) return null
         val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
-        val m = mode(this)
-        if (m == "off") return "Wake word off"
         if (level in 1..14 && !interactive) return "Saving battery (below 15%) — open Ultron or plug in"
         if (pm?.isPowerSaveMode == true && !interactive) return "Battery Saver is on — wake word works while the screen is on"
         return when (m) {
             "always" -> null
             "screen" -> if (interactive) null else "Resting — screen off (Screen-on mode)"
-            // smart: listens in the background too; rests only when the battery is getting low
-            else -> if (interactive || level !in 1..24) null else "Saving battery (below 25%) — wake word works while the screen is on"
+            // smart: listens in the background too, but rests once the phone has been left alone or the battery is getting low
+            else -> when {
+                interactive -> null
+                level in 1..24 -> "Saving battery (below 25%) — wake word works while the screen is on"
+                screenOffAt > 0 && SystemClock.elapsedRealtime() - screenOffAt >= REST_AFTER_MS -> "Resting to save battery — turn the screen on to use \"Ultron\""
+                else -> null
+            }
         }
     }
     private fun allowed(): Boolean = restReason() == null
@@ -225,13 +245,14 @@ class WakeService : Service() {
         }
         if (Build.VERSION.SDK_INT >= 29) thermal?.let { try { getSystemService(PowerManager::class.java).addThermalStatusListener(it) } catch (_: Exception) { } }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenRx, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screenRx, f)
+        watchScreen()
         thread(name = "ultron-wake-init") { prepare() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
-        main.removeCallbacks(autoResume)
+        main.removeCallbacks(autoResume); main.removeCallbacks(restLater)
         try { unregisterReceiver(screenRx) } catch (_: Exception) { }
         if (Build.VERSION.SDK_INT >= 29) thermal?.let { try { getSystemService(PowerManager::class.java).removeThermalStatusListener(it) } catch (_: Exception) { } }
         stopLoop()
@@ -388,6 +409,7 @@ class WakeService : Service() {
                 while (running) {
                     val n = ar.read(buf, 0, chunk)
                     if (n <= 0) { if (n < 0) throw IllegalStateException("microphone stopped ($n)"); continue }
+                    micFails = 0
                     var sum = 0.0
                     for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
                     val rms = Math.sqrt(sum / n)
@@ -412,7 +434,7 @@ class WakeService : Service() {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "wake loop stopped", e)
-                if (running && !interrupt) { state = "error: microphone busy"; update("Microphone busy — will retry"); main.postDelayed(autoResume, 8000) }
+                if (running && !interrupt) { state = "error: microphone busy"; update("Microphone busy — will retry"); main.postDelayed(autoResume, 8000L shl minOf(micFails++, 4)) } // 8 s, 16 s ... about 2 min
             } finally {
                 running = false
                 try { ar?.stop() } catch (_: Exception) { }

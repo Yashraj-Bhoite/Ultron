@@ -252,7 +252,9 @@ body.native .pill, body.native .icon-btn, body.native .chips button, body.native
 body.native .msg.model, body.native .chips button, body.native .dock-btn, body.native .icon-btn, body.native .pill { background: rgb(12 20 34 / .88); }
 body.native .sheet { backdrop-filter: none; background: rgb(0 0 0 / .7); }
 body.native .confirm { backdrop-filter: none; }
-.mic.live { will-change: box-shadow; }
+/* Endless glow animations redraw the screen at its full refresh rate; the orb already shows what Ultron is doing. */
+body.native #stateDot { animation: none; }
+body.native .mic.live { animation: none; box-shadow: 0 0 0 8px rgb(var(--a) / .2), 0 0 34px rgb(var(--a) / .6); }
 
 /* ---- camera vision ---- */
 .cam{position:fixed;inset:0;z-index:60;background:#000;display:flex;align-items:center;justify-content:center}
