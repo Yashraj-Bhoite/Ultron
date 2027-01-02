@@ -344,6 +344,15 @@ function setKilled(off) {
   prefs.killed = off; savePrefs();
   NATIVE?.kill?.(off);
   applyKilled(off); buzz(off ? 40 : 15); toast(off ? "Ultron is OFF — not listening, not replying" : "Ultron is ON");
+  if (NATIVE) setTimeout(() => helperNote(off), 1200);
+}
+// Payment apps may refuse to work while an accessibility helper is enabled, so OFF also switches ours off in Android.
+// Android never lets an app switch it back on: after paying, he does that himself.
+function helperNote(off) {
+  const s = nativeStatus(); if (!s || isKilled() !== off) return;
+  if (off && s.accessOn) toast("The Screen and typing helper is still on. Switch it off in phone Settings, Accessibility, before paying.");
+  else if (!off && s.accessOffByUltron && !s.accessOn) toast("Ultron is ON. The Screen and typing helper is still off: settings, Control Center, Fix.");
+  renderNative();
 }
 $("killBtn")?.addEventListener("click", () => setKilled(!isKilled()));
 window.__ultronPower = (off) => { prefs.killed = off; savePrefs(); applyKilled(off); };
@@ -1463,6 +1472,11 @@ $("voiceReset")?.addEventListener("click", () => { NATIVE?.clearVoice?.(); rende
 
 // ---------------- start ----------------
 if (isKilled()) applyKilled(true);
+// On opening Ultron, say plainly that the helper is on (not when the wake word opened it: he is about to speak).
+if (NATIVE) setTimeout(() => {
+  if (!nativeStatus()?.accessOn || awake()) return;
+  if (NATIVE.helperPopup) NATIVE.helperPopup(); else toast("Accessibility helper is ON. Payment apps may block payments until you turn it off.");
+}, 2500);
 if (NATIVE?.clearVoice && !prefs.voiceV2) { NATIVE.clearVoice(); prefs.voiceV2 = true; savePrefs(); }
 applyTheme(); syncLabels(); updateHF(); idleState();
 for (const h of store.history.slice(-12)) add(h.role, h.text);

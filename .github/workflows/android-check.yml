@@ -1,0 +1,30 @@
+name: Android app check
+
+# Only proves the phone app still compiles. Publishes nothing, needs no keys.
+on:
+  pull_request:
+    paths: ["android/**", ".github/workflows/android-check.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Build debug APK (not published)
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace

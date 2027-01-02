@@ -33,6 +33,16 @@ class UltronAccess : AccessibilityService() {
         @Volatile var instance: UltronAccess? = null
         fun enabled() = instance != null
 
+        /** Turns the helper off in Android's Accessibility settings (not just paused), e.g. before paying. */
+        fun switchOff() {
+            val svc = instance ?: return
+            svc.getSharedPreferences("ultron", Context.MODE_PRIVATE).edit().putBoolean("accessOffByUltron", true).apply()
+            svc.hideBubble()
+            svc.disableSelf()
+            instance = null
+            shot = null
+        }
+
         private val PRIVATE = Regex(
             "bank|banking|pay|upi|wallet|phonepe|paytm|gpay|nbu|sbi|hdfc|icici|axis|kotak|yesbank|bhim|cred|zerodha|groww|upstox|angel|" +
             "password|1password|bitwarden|lastpass|keepass|dashlane|authenticator|authy|keychain|com\\.android\\.settings|packageinstaller|permissioncontroller",
@@ -44,7 +54,12 @@ class UltronAccess : AccessibilityService() {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    override fun onServiceConnected() { instance = this; android.util.Log.i("UltronAccess", "helper connected") }
+    override fun onServiceConnected() {
+        instance = this
+        getSharedPreferences("ultron", Context.MODE_PRIVATE).edit().remove("accessOffByUltron").apply()
+        PayGuard.clearReminder(this)
+        android.util.Log.i("UltronAccess", "helper connected")
+    }
     override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onDestroy() { instance = null; hideBubble(); super.onDestroy() }
     override fun onInterrupt() { }
@@ -246,7 +261,11 @@ class UltronAccess : AccessibilityService() {
 
     private fun handle(e: AccessibilityEvent?) {
         e ?: return
-        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) { if (e.packageName?.toString() != packageName) hideBubble(); return }
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val app = e.packageName?.toString()
+            if (app != packageName) { hideBubble(); if (app != null) PayGuard.onAppOpened(this, app) }
+            return
+        }
         if (e.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED || !grammarOn() || Agent.running) return
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName || isPrivate(pkg) || e.isPassword) return

@@ -501,6 +501,8 @@ class MainActivity : Activity() {
         @JavascriptInterface fun agentStop() { Agent.cancel() }
         /** Kill switch: true = Ultron completely off (no listening, speaking, calls, screen, app control). */
         @JavascriptInterface fun kill(off: Boolean) { main.post { Power.set(applicationContext, off) } }
+        /** "Accessibility helper is on" popup with a Turn off button, shown when Ultron is opened. */
+        @JavascriptInterface fun helperPopup() { main.post { if (UltronAccess.enabled()) PayGuard.show(this@MainActivity, null) } }
         @JavascriptInterface fun killed(): Boolean = Power.off(this@MainActivity)
         /** Live voice mode owns the mic while on: the wake listener steps aside. */
         @JavascriptInterface fun liveMode(on: Boolean) {
@@ -523,6 +525,7 @@ class MainActivity : Activity() {
                 .put("notifications", hasNotify())
                 .put("access", UltronAccess.enabled())
                 .put("accessOn", accessSwitchOn())
+                .put("accessOffByUltron", prefs.getBoolean("accessOffByUltron", false))
                 .put("location", checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                 .put("overlay", Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this@MainActivity))
                 .put("battery", pm?.isIgnoringBatteryOptimizations(packageName) == true)
