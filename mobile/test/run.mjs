@@ -251,6 +251,9 @@ assert.doesNotMatch(last.systemInstruction.parts[0].text, /4455/);
 const { liveSetup, liveTool } = await import("../lib/brain.js");
 const ls = await liveSetup({ lang: "auto" });
 assert.match(ls.system, /LIVE VOICE MODE/); assert.ok(ls.tools.some((t) => t.name === "confirm_pending")); assert.ok(ls.tools.some((t) => t.name === "phone_agent"));
+const { orderLive } = await import("../lib/routes/live.js");
+assert.deepEqual(orderLive(["gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-preview-12-2025", "gemini-live-duplex-1", "gemini-4-live-translate", "gemini-3.8-live-extended-thinking", "gemini-3.8-live", "gemini-4-live", "gemini-live-1", "gemini-3.1-flash"]),
+  ["gemini-live-1", "gemini-4-live", "gemini-3.8-live", "gemini-2.5-flash-native-audio-preview-12-2025", "gemini-3.1-flash-live-preview"]);
 const lt = await liveTool("open_profile", { site: "linkedin" }, "open linkedin", { app: true });
 assert.equal(lt.actions[0].open, "https://www.linkedin.com/in/me/");
 // Gemini busy: every model 503 -> quiet retry 1.5 s later answers instead of the "busy" popup

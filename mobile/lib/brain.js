@@ -408,7 +408,9 @@ async function placeName(lat, lon) {
 export async function liveSetup(prefsIn = {}) {
   const prefs = cleanPrefs(prefsIn);
   const system = (await systemPrompt(prefs)) + `
-LIVE VOICE MODE: you are talking in real time, like a phone call. Answer instantly and briefly like a calm, confident human assistant (one or two sentences unless he asks for more). He may interrupt you; stop and listen. If a tool prepares something that needs approval, ask him in one line; when he answers, call confirm_pending with ok true or false. Never read out IDs or JSON.`;
+LIVE VOICE MODE: you are talking in real time, like a phone call. Answer instantly and briefly like a calm, confident human assistant (one or two sentences unless he asks for more). He may interrupt you; stop and listen. If a tool prepares something that needs approval, ask him in one line; when he answers, call confirm_pending with ok true or false. It always answers the OLDEST waiting approval, so ask about one at a time. Never read out IDs or JSON.
+SEVERAL TASKS: you can run tools at the same time. If he asks for two or more things, start them all at once. While something is running, say in a few words that you're on it and keep talking with him; give each result when it arrives. Never say a task is finished before its result has come back.
+SOUND HUMAN: speak the way people do, in his language mix, with short natural reactions and varied wording. No lists, headings or stock phrases, and don't repeat his question back.`;
   const tools = [...TOOLS.filter((t) => t.name !== "identify_song"),
     { name: "confirm_pending", description: "He answered your approval question (send / post / delete / SMS / reply): ok=true for yes, false for no.",
       parameters: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } }];

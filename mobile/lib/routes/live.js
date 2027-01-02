@@ -6,6 +6,16 @@ import { liveSetup, liveTool } from "../brain.js";
 const BASE = "https://generativelanguage.googleapis.com";
 let cached = { at: 0, models: [] };
 
+// Most natural first; each has its own free quota, so the rest are reserves for when one is used up.
+const PREFER = [/^gemini-live-1(?!\d)/, /^gemini-4-live/, /^gemini-3\.8-live/, /native-audio/, /live/];
+// These speak another protocol or do a different job (translation, transcription), so they can't be Ultron's voice.
+const NOT_VOICE = /duplex|translate|transcribe|extended-thinking/;
+export function orderLive(names) {
+  const rank = (n) => PREFER.findIndex((p) => p.test(n));
+  return names.filter((n) => /native-audio|live/.test(n) && !NOT_VOICE.test(n))
+    .sort((a, b) => rank(a) - rank(b) || b.localeCompare(a, "en", { numeric: true }));
+}
+
 async function liveModels() {
   if (cached.models.length && Date.now() - cached.at < 6 * 3600000) return cached.models;
   try {
@@ -13,10 +23,7 @@ async function liveModels() {
     const j = await r.json();
     const names = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("bidiGenerateContent"))
       .map((m) => m.name.replace(/^models\//, ""));
-    const ver = (n) => parseFloat((n.match(/(\d+(?:\.\d+)?)/) || [])[1] || 0);
-    // Native-audio models sound most human and are on the free tier; newest first, previews after stable.
-    const score = (n) => (/native-audio/.test(n) ? 100 : /live/.test(n) ? 50 : 0) + ver(n);
-    const order = names.filter((n) => /native-audio|live/.test(n)).sort((a, b) => score(b) - score(a));
+    const order = orderLive(names);
     if (order.length) cached = { at: Date.now(), models: order };
   } catch { /* fall back below */ }
   return cached.models.length ? cached.models : ["gemini-2.5-flash-native-audio-preview-12-2025", "gemini-3.1-flash-live-preview"];

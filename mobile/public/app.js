@@ -359,14 +359,14 @@ window.__ultronPower = (off) => { prefs.killed = off; savePrefs(); applyKilled(o
 document.addEventListener("visibilitychange", () => { if (!document.hidden && NATIVE?.killed) applyKilled(isKilled()); });
 
 // ---------------- Live voice (real-time, human-like) ----------------
-const live = { on: false, ws: null, mic: null, pctx: null, out: null, srcs: [], next: 0, said: "", reply: "", userEl: null, botEl: null, last: 0, pendingId: "", tried: [] };
+const live = { on: false, ws: null, mic: null, pctx: null, out: null, srcs: [], next: 0, said: "", reply: "", userEl: null, botEl: null, last: 0, pending: [], tried: [], running: new Map(), session: 0, handle: "", model: "", resumes: [], resuming: false, opening: null };
 const MIC_WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=1280){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.port.postMessage(o,[o.buffer]);this.b=[];this.n=0}}return true}}registerProcessor('ultron-mic',P)`;
 const b64of = (buf) => { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 const liveWanted = () => prefs.liveMode && "WebSocket" in window && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode;
 
 async function startLive() {
   if (live.on || isKilled()) return false;
-  live.on = true; live.tried = []; live.last = Date.now();
+  live.on = true; live.tried = []; live.resumes = []; live.running.clear(); live.pending = []; live.handle = ""; live.last = Date.now();
   document.body.classList.add("live");
   NATIVE?.liveMode?.(true); NATIVE?.keepOn?.(true);
   wakeSession(); setState("thinking", "CONNECTING", "Live voice…");
@@ -384,38 +384,72 @@ async function startLive() {
   }
 }
 
+// Opens one connection. live.ws only changes once Gemini says it is ready, so a reconnect never drops a working one.
+function liveOpen(cfg, model, handle = "") {
+  return new Promise((res) => {
+    const ws = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(cfg.token)}`);
+    let settled = false;
+    live.opening = ws;
+    const done = (ok) => { settled = true; clearTimeout(t); if (live.opening === ws) live.opening = null; if (!ok) { try { ws.close(); } catch { /* closed */ } } res(ok); };
+    const t = setTimeout(() => { if (!settled) done(false); }, 8000);
+    // The 2.5 voice waits for every tool unless told not to; newer ones already carry on talking.
+    const tools = /2\.5.*native-audio/.test(model) ? cfg.tools.map((x) => (x.name === "confirm_pending" ? x : { ...x, behavior: "NON_BLOCKING" })) : cfg.tools;
+    ws.onopen = () => ws.send(JSON.stringify({ setup: {
+      model: `models/${model}`,
+      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice || "Charon" } } } },
+      systemInstruction: { parts: [{ text: cfg.system }] },
+      tools: [{ functionDeclarations: tools }],
+      inputAudioTranscription: {}, outputAudioTranscription: {},
+      contextWindowCompression: { slidingWindow: {} },   // no 15-minute limit
+      sessionResumption: handle ? { handle } : {},       // carry on after Google's connection limit
+    } }));
+    ws.onmessage = async (ev) => {
+      let msg; try { msg = JSON.parse(typeof ev.data === "string" ? ev.data : await ev.data.text()); } catch { return; }
+      if (msg.setupComplete && !settled) {
+        if (!live.on) { done(false); return; } // he stopped while it was connecting
+        const old = live.ws; live.ws = ws; done(true);
+        if (old) { try { old.close(); } catch { /* closed */ } }
+        return;
+      }
+      if (live.ws === ws) liveMessage(msg);
+    };
+    ws.onclose = (e) => {
+      if (!settled) { logEvent(`live ${model}: closed ${e.code} ${String(e.reason).slice(0, 60)}`); done(false); return; }
+      if (live.ws === ws && live.on) { logEvent(`live dropped ${e.code}`); live.ws = null; liveResume(); }
+    };
+  });
+}
+const liveConfig = (skip) => api("/api/live", { prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title, liveVoice: prefs.liveVoice }, skip });
+
 async function liveConnect() {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const cfg = await api("/api/live", { prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title, liveVoice: prefs.liveVoice }, skip: live.tried });
+  for (let attempt = 0; attempt < 4 && live.on; attempt++) {
+    const cfg = await liveConfig(live.tried);
     if (cfg.error) throw new Error(cfg.error);
     const model = (cfg.models || [])[0];
-    if (!model) throw new Error("No live voice model available");
+    if (!model) break;
     live.tried.push(model);
-    const ok = await new Promise((res) => {
-      const ws = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(cfg.token)}`);
-      let settled = false;
-      const t = setTimeout(() => { if (!settled) { settled = true; try { ws.close(); } catch { /* closed */ } res(false); } }, 8000);
-      ws.onopen = () => ws.send(JSON.stringify({ setup: {
-        model: `models/${model}`,
-        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice || "Charon" } } } },
-        systemInstruction: { parts: [{ text: cfg.system }] },
-        tools: [{ functionDeclarations: cfg.tools }],
-        inputAudioTranscription: {}, outputAudioTranscription: {},
-      } }));
-      ws.onmessage = async (ev) => {
-        let msg; try { msg = JSON.parse(typeof ev.data === "string" ? ev.data : await ev.data.text()); } catch { return; }
-        if (msg.setupComplete && !settled) { settled = true; clearTimeout(t); res(true); return; }
-        liveMessage(msg);
-      };
-      ws.onclose = (e) => {
-        if (!settled) { settled = true; clearTimeout(t); logEvent(`live ${model}: closed ${e.code} ${String(e.reason).slice(0, 60)}`); res(false); return; }
-        if (live.ws === ws && live.on) { logEvent(`live ended ${e.code}`); stopLive(); }
-      };
-      live.ws = ws;
-    });
-    if (ok) { diag.model = `${model} (live)`; return; }
+    live.handle = "";
+    if (await liveOpen(cfg, model)) { live.model = model; live.session++; diag.model = `${model} (live)`; return; }
   }
   throw new Error("Live voice couldn't connect");
+}
+
+// Google closes long connections, and mobile networks drop. Carry on the same conversation; if that isn't possible, start a new one.
+async function liveResume() {
+  if (!live.on || live.resuming) return;
+  live.resuming = true;
+  const now = Date.now();
+  live.resumes = live.resumes.filter((t) => now - t < 120000); live.resumes.push(now);
+  try {
+    if (live.resumes.length > 3) throw new Error("connection keeps dropping");
+    let ok = false;
+    if (live.handle) { const cfg = await liveConfig([]); ok = !cfg.error && live.on && await liveOpen(cfg, live.model, live.handle); }
+    if (!ok && live.on) { live.tried = []; await liveConnect(); }
+    logEvent(ok ? "live: carried on" : "live: new session");
+  } catch (e) {
+    logEvent(`live ended: ${String(e.message).slice(0, 60)}`);
+    if (live.on && live.ws?.readyState !== 1) { toast("Live voice stopped. Tap the orb to start again."); stopLive(); }
+  } finally { live.resuming = false; }
 }
 
 async function liveMic() {
@@ -472,6 +506,9 @@ function liveMessage(msg) {
     }
   }
   if (msg.toolCall?.functionCalls?.length) liveTools(msg.toolCall.functionCalls);
+  for (const id of msg.toolCallCancellation?.ids || []) live.running.delete(id);
+  if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) live.handle = msg.sessionResumptionUpdate.newHandle;
+  if (msg.goAway) { logEvent("live: connection limit, reconnecting"); liveResume(); }
 }
 
 function livePhone(name) {
@@ -485,30 +522,57 @@ function livePhone(name) {
   return phone;
 }
 
-async function liveTools(calls) {
-  const responses = [];
-  for (const fc of calls) {
-    let result;
-    try {
-      if (fc.name === "confirm_pending") {
-        if (!live.pendingId) result = "Nothing is waiting for approval.";
-        else {
-          const r = await api("/api/confirm", { id: live.pendingId, ok: Boolean(fc.args?.ok) });
-          live.pendingId = ""; $("confirm").hidden = true;
-          result = typeof r.reply === "string" ? r.reply : "Done.";
-          (r.actions || []).forEach(liveAction);
+// Several tasks at once: every tool runs on its own and answers as soon as it is ready, while the conversation goes on.
+function liveTools(calls) { return Promise.all(calls.map(liveTool)); }
+async function liveTool(fc) {
+  const said = live.said, session = live.session;
+  live.running.set(fc.id, fc.name); liveTasks();
+  let result;
+  try {
+    if (fc.name === "confirm_pending") result = await liveApprove(Boolean(fc.args?.ok));
+    else {
+      const out = await api("/api/tool", { name: fc.name, args: fc.args || {}, said, phone: livePhone(fc.name) });
+      result = out.result;
+      if (live.on) {
+        if (out.confirm) {
+          live.pending.push(out.confirm); livePending();
+          if (live.pending.length > 1) result = `${typeof result === "string" ? result : JSON.stringify(result)} (Another approval is waiting first: ${live.pending[0].summary}. Ask about that one before this.)`;
         }
-      } else {
-        const out = await api("/api/tool", { name: fc.name, args: fc.args || {}, said: live.said, phone: livePhone(fc.name) });
-        result = out.result;
-        if (out.confirm) { live.pendingId = out.confirm.id; $("confirmText").textContent = out.confirm.summary; $("confirm").hidden = false; }
         (out.actions || []).forEach(liveAction);
       }
-    } catch (e) { result = `Error: ${e.message}`; }
-    responses.push({ id: fc.id, name: fc.name, response: { result } });
-    logEvent(`live tool: ${fc.name}`);
-  }
-  if (live.ws?.readyState === 1) live.ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+    }
+  } catch (e) { result = `Error: ${e.message}`; }
+  const cancelled = !live.running.delete(fc.id); liveTasks();
+  logEvent(`live tool: ${fc.name}${cancelled ? " (cancelled)" : ""}`);
+  if (!live.on || cancelled) return;
+  live.last = Date.now();
+  if (session === live.session) liveSend({ toolResponse: { functionResponses: [{ id: fc.id, name: fc.name, response: { result } }] } });
+  else liveTell(`(The ${fc.name} task you started earlier finished. Result: ${typeof result === "string" ? result : JSON.stringify(result)}. Tell him briefly.)`);
+}
+// A result that arrives during a reconnect waits for the new connection instead of getting lost.
+function liveSend(obj) {
+  if (live.ws?.readyState === 1) live.ws.send(JSON.stringify(obj));
+  else if (live.on) setTimeout(() => liveSend(obj), 500);
+}
+const liveTell = (text) => liveSend({ clientContent: { turns: [{ role: "user", parts: [{ text }] }], turnComplete: true } });
+function liveTasks() {
+  const n = live.running.size;
+  if (live.on && n && !live.srcs.length) setState("listening", "LIVE", n === 1 ? "Working on it, keep talking" : `Working on ${n} tasks, keep talking`);
+}
+// Approvals wait in line, so a "yes" can only ever answer the one on the card.
+function livePending() {
+  const p = live.pending[0];
+  if (p) $("confirmText").textContent = p.summary;
+  $("confirm").hidden = !p;
+}
+async function liveApprove(ok) {
+  const p = live.pending.shift();
+  if (!p) return "Nothing is waiting for approval.";
+  livePending();
+  const r = await api("/api/confirm", { id: p.id, ok });
+  (r.actions || []).forEach(liveAction);
+  const next = live.pending[0];
+  return (typeof r.reply === "string" ? r.reply : "Done.") + (next ? ` Next one waiting for his yes or no: ${next.summary}` : "");
 }
 function liveAction(a) {
   // These need the microphone, camera or screen: leave live mode first, then hand over.
@@ -518,18 +582,15 @@ function liveAction(a) {
 
 // Approve / Cancel tapped on the card during a live conversation: tell Gemini what he chose.
 async function liveCard(ok) {
-  const id = live.pendingId; live.pendingId = ""; $("confirm").hidden = true;
-  try {
-    const r = await api("/api/confirm", { id, ok });
-    (r.actions || []).forEach(liveAction);
-    if (live.ws?.readyState === 1) live.ws.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: `(He tapped ${ok ? "Approve" : "Cancel"} on the card. Result: ${typeof r.reply === "string" ? r.reply : "done"}. Tell him in a few words.)` }] }], turnComplete: true } }));
-  } catch (e) { toast(e.message); }
+  try { liveTell(`(He tapped ${ok ? "Approve" : "Cancel"} on the card. Result: ${await liveApprove(ok)} Tell him in a few words.)`); }
+  catch (e) { toast(e.message); }
 }
 function stopLive(quiet = false) {
   if (!live.on && !live.ws && !live.mic) return;
   live.on = false;
-  try { live.ws?.close(); } catch { /* closed */ }
-  live.ws = null;
+  for (const w of [live.ws, live.opening]) { try { w?.close(); } catch { /* closed */ } }
+  live.ws = null; live.opening = null; live.running.clear();
+  if (live.pending.length) { live.pending = []; livePending(); }
   liveHush();
   if (live.mic) { live.mic.stream.getTracks().forEach((t) => t.stop()); live.mic.ctx.close().catch(() => {}); live.mic = null; }
   document.body.classList.remove("live");
@@ -539,7 +600,7 @@ function stopLive(quiet = false) {
 setInterval(() => {
   if (!live.on) return;
   const idleFor = Date.now() - live.last;
-  if (!live.srcs.length && idleFor > Math.max(60, Number(prefs.follow) || 60) * 1000) { logEvent("live: quiet for a minute"); stopLive(); }
+  if (!live.srcs.length && !live.running.size && !live.resuming && idleFor > Math.max(60, Number(prefs.follow) || 60) * 1000) { logEvent("live: quiet for a minute"); stopLive(); }
 }, 2000);
 
 // ---------------- your screen ----------------
@@ -1032,8 +1093,8 @@ async function decide(ok, silent = false) {
   } catch (e) { add("model", e.message, { err: true }); }
   if (!silent && awake() && NATIVE) { touch(); listenSoon(); }
 }
-$("confirmYes").onclick = () => (live.pendingId ? liveCard(true) : decide(true));
-$("confirmNo").onclick = () => (live.pendingId ? liveCard(false) : decide(false));
+$("confirmYes").onclick = () => (live.pending.length ? liveCard(true) : decide(true));
+$("confirmNo").onclick = () => (live.pending.length ? liveCard(false) : decide(false));
 
 // ---------------- speech in ----------------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
