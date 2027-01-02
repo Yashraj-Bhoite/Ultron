@@ -1,12 +1,17 @@
 // Camera vision: a photo from the phone + a question -> Gemini describes / reads / translates it.
 import { authorized, send, body, clip } from "../util.js";
 import { generate, textOf } from "../gemini.js";
+import { judgePost } from "../leads.js";
 
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
   if (!authorized(req, res)) return;
-  const { image = "", question = "", lang = "english", screen = null } = await body(req);
+  const { image = "", question = "", lang = "english", screen = null, client = false } = await body(req);
+  if (screen && client) {
+    try { return send(res, 200, await judgePost({ text: screen.text, image, app: screen.app, lang })); }
+    catch (e) { return send(res, 200, { reply: clip(e.message, 200), error: true }); }
+  }
   if (screen) return screenAnswer(res, image, question, lang, screen);
   if (!image || image.length < 1000) return send(res, 400, { error: "No photo received." });
   try {

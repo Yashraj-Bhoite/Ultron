@@ -223,6 +223,7 @@ r = await run(grammar, { text: "All good here." });
 assert.equal(r.body.changed, false);
 // app-control agent: picks a step; "Place order" without his yes becomes a confirm question
 const agent = (await import("../lib/routes/agent.js")).default;
+const { tool: aiTool } = await import("../lib/routes/live.js");
 const { guard } = await import("../lib/routes/agent.js");
 script = [text('{"action":"open_app","name":"Swiggy","why":"open Swiggy"}')];
 r = await run(agent, { goal: "order a chicken burger", step: 1, history: [], screen: { pkg: "com.google.android.apps.nexuslauncher", nodes: [] } });
@@ -236,6 +237,34 @@ assert.equal(guard({ action: "type", id: 2, text: "123456" }, [{ id: 2, hint: "E
 script = [call({ name: "phone_agent", args: { goal: "Order a chicken burger on Swiggy" } }), text("On it, Sir.")];
 r = await run(chat, { message: "order me a chicken burger", phone: { app: true } });
 assert.equal(r.body.actions[0].agent, "Order a chicken burger on Swiggy");
+// client finder: opens LinkedIn's own search, judges one post, drafts only, remembers leads, never automates LinkedIn
+const { onLinkedIn } = await import("../lib/routes/agent.js"); const L = await import("../lib/leads.js");
+script = [call({ name: "find_clients", args: { days: 1 } }), text("Opening LinkedIn.")];
+r = await run(chat, { message: "check for new clients", phone: { app: true } });
+const lu = new URL(r.body.actions[0].open);
+assert.equal(lu.origin + lu.pathname, "https://www.linkedin.com/search/results/content/"); assert.equal(lu.searchParams.get("datePosted"), '"past-24h"'); assert.equal(lu.searchParams.get("sortBy"), '"date_posted"');
+script = [call({ name: "look_screen", args: { question: "check this client", client: true } }), text("Let me look.")];
+r = await run(chat, { message: "check this client", phone: { app: true } });
+assert.equal(r.body.actions[0].client, true);
+const lead = JSON.stringify({ client: true, name: "Test Person", need: "A booking website", why: "They want a site built soon.", risk: "", message: "Hi, I saw your post about a booking website. EnterOdd" });
+script = [text(lead)];
+r = await run(vision, { screen: { app: "LinkedIn", text: "Test Person: looking for a web developer" }, client: true });
+assert.match(r.body.reply, /looks like a client/); assert.equal(r.body.draft.name, "Test Person"); assert.equal((await L.leads())[0].status, "drafted");
+r = await run(aiTool, { name: "client_leads", args: { action: "update", name: "test", status: "contacted" } });
+assert.match(r.body.result, /marked as contacted/);
+script = [text(lead)];
+r = await run(vision, { screen: { app: "LinkedIn", text: "Test Person: looking for a web developer" }, client: true });
+assert.match(r.body.reply, /already on your list as contacted/); assert.equal((await L.leads()).length, 1); assert.equal((await L.leads())[0].status, "contacted");
+script = [text('{"client":false,"name":"Dev","need":"","why":"This is a developer advertising.","risk":"","message":""}')];
+r = await run(vision, { screen: { app: "LinkedIn", text: "I build websites, hire me" }, client: true });
+assert.match(r.body.reply, /skip this one/); assert.equal(r.body.draft, null); assert.equal((await L.leads()).length, 1);
+script = [call({ name: "phone_agent", args: { goal: "Message this person on LinkedIn" } }), text("You send that one yourself.")];
+r = await run(chat, { message: "send it on linkedin", phone: { app: true } });
+assert.equal(r.body.actions.length, 0);
+r = await run(agent, { goal: "send a message", screen: { pkg: "com.linkedin.android", nodes: [] } });
+assert.equal(r.body.action, "done");
+assert.ok(onLinkedIn({ pkg: "com.android.chrome", nodes: [{ text: "linkedin.com/feed" }] })); assert.ok(!onLinkedIn({ pkg: "com.whatsapp", nodes: [{ text: "see linkedin.com/in/x" }] }));
+assert.equal(guard({ action: "open_url", url: "https://www.linkedin.com/feed" }, [], []).action, "done");
 // self-learning: durable facts about him from a conversation; secrets never stored
 const learn = (await import("../lib/routes/learn.js")).default;
 script = [text('{"add":["He mixes Marathi and English; \'Aai\' means his mother","He prefers very short answers","His UPI PIN is 4455"],"remove":[]}')];
