@@ -47,10 +47,25 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 VISION_MODEL = os.environ.get("JARVIS_VISION_MODEL", "qwen3.5:2b")
 # Loading the model takes ~17-50 s; kept loaded it answers in ~5 s. It holds
-# ~2.7 GB of the GPU's 4 GB while loaded. ponytail: "-1" (always loaded) by
-# default; set JARVIS_VISION_KEEP=30m to free the GPU for games after 30 idle minutes.
+# ~2.7 GB of the GPU's 4 GB while loaded, which also stops the graphics chip from switching off.
+# Plugged in: always loaded ("-1"). On battery: loaded only when needed, freed after 5 idle minutes.
+# Setting JARVIS_VISION_KEEP (such as 30m) overrides both.
 VISION_KEEP: Any = os.environ.get("JARVIS_VISION_KEEP", "-1")
 VISION_KEEP = int(VISION_KEEP) if VISION_KEEP.lstrip("-").isdigit() else VISION_KEEP  # Ollama wants -1 as a number
+
+
+def _on_battery() -> bool:
+    try:
+        import psutil
+
+        b = psutil.sensors_battery()
+        return bool(b and not b.power_plugged)
+    except Exception:
+        return False
+
+
+def _vision_keep() -> Any:
+    return "5m" if "JARVIS_VISION_KEEP" not in os.environ and _on_battery() else VISION_KEEP
 
 
 def _fn(name: str, desc: str, props: dict[str, Any] | None = None, required: list[str] | None = None) -> dict:
@@ -207,8 +222,10 @@ def _scheduler() -> None:
 
 def _warm_vision() -> None:
     """Load the local model now so the first screen read (and cloud fallback) is fast."""
+    if _vision_keep() == "5m" and _on_battery():
+        return  # on battery it loads on first use instead
     try:
-        httpx.post(f"{LOCAL_URL}/api/generate", json={"model": VISION_MODEL, "keep_alive": VISION_KEEP,
+        httpx.post(f"{LOCAL_URL}/api/generate", json={"model": VISION_MODEL, "keep_alive": _vision_keep(),
                    "options": {"num_ctx": 8192, "num_gpu": int(os.environ.get("JARVIS_NUM_GPU", "999"))}},
                    timeout=180)
     except Exception as exc:
@@ -280,7 +297,7 @@ def read_screen(question: str) -> str:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "JPEG", quality=70)
     r = httpx.post(f"{LOCAL_URL}/api/chat", timeout=180, json={
-        "model": VISION_MODEL, "stream": False, "think": False, "keep_alive": VISION_KEEP,
+        "model": VISION_MODEL, "stream": False, "think": False, "keep_alive": _vision_keep(),
         "options": {"num_ctx": 8192, "num_gpu": int(os.environ.get("JARVIS_NUM_GPU", "999"))},
         "messages": [{"role": "user", "content": (question or "Describe what is on this screen.")
                       + " Answer briefly in plain English.",

@@ -101,6 +101,22 @@ def load_env() -> None:
         log.warning("No key file at %s", KEYS)
 
 
+_POWER = [0.0, False]
+
+
+def on_battery() -> bool:
+    """True when the laptop is unplugged (checked at most every 30 s)."""
+    if time.monotonic() - _POWER[0] > 30 or not _POWER[0]:
+        import psutil
+
+        try:
+            b = psutil.sensors_battery()
+        except Exception:
+            b = None
+        _POWER[:] = [time.monotonic(), bool(b and not b.power_plugged)]
+    return _POWER[1]
+
+
 def _port_open(port: int) -> bool:
     # "localhost" resolves to both ::1 and 127.0.0.1, so this sees a server
     # bound to either family. Vite (the HUD) binds IPv6 localhost only, so a
@@ -399,17 +415,26 @@ class Ears:
 
         wake, stt = self._models()
         log.info("Ears ready")
+        fails = 0
         while True:
             self.restart.clear()
-            dev = pick_mic(self.app.s["mic"])
             try:
+                if fails and not self.app.mouth.speaking:
+                    # The audio library lists devices once, at start. After sleep or a headset change that
+                    # list is stale and every attempt fails, so read it again.
+                    sd._terminate()
+                    sd._initialize()
+                dev = pick_mic(self.app.s["mic"])
                 with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=CHUNK, device=dev) as stream:
                     log.info("Listening on %s", sd.query_devices(dev)["name"] if dev is not None else "default mic")
+                    fails = 0
                     self._loop(stream, wake, stt)
-            except Exception:
-                log.warning("Microphone error; retrying in 5 s", exc_info=True)
+            except Exception as exc:
+                fails += 1
+                wait = min(5 * 2 ** (fails - 1), 60)
+                log.warning("Microphone error (%s); retry %d in %d s", exc, fails, wait, exc_info=fails == 1)
                 self.app.set_state("error")
-                time.sleep(5)
+                self.restart.wait(wait)  # picking a microphone in the menu retries at once
 
     def _loop(self, stream, wake, stt) -> None:
         s = self.app.s
@@ -668,7 +693,7 @@ class Widget:
         x, y = min(max(vx, x), vx + vw - self.SIZE), min(max(vy, y), vy + vh - self.SIZE)
         self.win.geometry(f"{self.SIZE}x{self.SIZE + self.LABEL_H}+{x}+{y}")
         self.frames: dict[str, list] = {}
-        self.tick, self.press, self.shown = 0, None, None
+        self.tick, self.press, self.shown, self.look = 0, None, None, None
         # Rendering all looks takes a few seconds, so do it off the UI thread.
         self.pil: dict[str, list] = {}
 
@@ -716,7 +741,9 @@ class Widget:
             (self.win.deiconify if visible else self.win.withdraw)()
             self.shown = visible
         if visible:
-            self.win.attributes("-topmost", True, "-alpha", self.ALPHA[state])
+            if state != self.look or self.tick % 15 == 0:  # asking Windows on every frame is wasted work
+                self.win.attributes("-topmost", True, "-alpha", self.ALPHA[state])
+                self.look = state
             from PIL import ImageTk
 
             for st in (state, "idle"):  # the idle look stands in until this state's frames are drawn
@@ -725,9 +752,10 @@ class Widget:
             frames = self.frames.get(state) or self.frames.get("idle")
             if frames:
                 self.tick += 1
-                i = self.tick if state in self.ACTIVE else self.tick // 2  # calm states turn slowly
-                self.canvas.itemconfigure(self.img, image=frames[i % len(frames)])
-        self.root.after(70, self._frame)
+                self.canvas.itemconfigure(self.img, image=frames[self.tick % len(frames)])
+        # Calm states turn slowly (half the wake-ups, same look), and slower still on battery.
+        calm = 280 if on_battery() else 140
+        self.root.after(70 if visible and state in self.ACTIVE else calm, self._frame)
 
     def run(self):
         self.root.mainloop()

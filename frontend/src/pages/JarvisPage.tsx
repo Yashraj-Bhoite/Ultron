@@ -936,6 +936,7 @@ export function JarvisPage() {
     const mesh = makeMesh();
     let lastPhase = '';
     let raf = 0;
+    let lastDraw = 0;
 
     const rms = (a: AnalyserNode | null) => {
       if (!a) return 0;
@@ -971,6 +972,10 @@ export function JarvisPage() {
           void stopRecorder().then(() => phaseRef.current === 'listening' && startRecorder());
         }
       }
+
+      // Speech is checked on every frame above; the picture needs far fewer, which keeps the laptop cool.
+      if (t - lastDraw < (p === 'idle' ? 95 : p === 'listening' ? 62 : 30)) return;
+      lastDraw = t;
 
       // Browser voices expose no audio stream, so animate a synthetic level.
       const speakingLevel = outAnalyserRef.current && sourceRef.current
@@ -1409,6 +1414,7 @@ const CSS = `
 .jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.1s linear infinite}
 .jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
 .jv-idle .jv-rings{opacity:.12}
+.jv-idle .jv-rings g,.jv-listening .jv-rings g{animation-play-state:paused}
 .jv-rings{transition:opacity .4s;opacity:.22}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
 .jv-call{margin-top:10px;padding:12px 16px;border:1px solid var(--acc);border-radius:14px;background:rgba(255,40,40,.12);text-align:center;animation:jvpulse 1s ease-in-out infinite alternate}
