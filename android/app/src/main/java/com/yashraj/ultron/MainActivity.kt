@@ -523,6 +523,7 @@ class MainActivity : Activity() {
                 .put("notifications", hasNotify())
                 .put("access", UltronAccess.enabled())
                 .put("accessOn", accessSwitchOn())
+                .put("accessOffByUltron", prefs.getBoolean("accessOffByUltron", false))
                 .put("location", checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                 .put("overlay", Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this@MainActivity))
                 .put("battery", pm?.isIgnoringBatteryOptimizations(packageName) == true)

@@ -1,6 +1,6 @@
 .PHONY: setup build test lint format
 
-# Mirrors .github/workflows/ci.yml so `make test` matches CI locally.
+# Local checks (this repo runs only the Android workflows on GitHub).
 
 setup:
 	uv sync --extra dev --extra framework-comparison --extra server

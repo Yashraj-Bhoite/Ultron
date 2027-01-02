@@ -48,5 +48,4 @@ Run at least one failure scenario per release; rotate which one.
 ## CI gates (automated, no manual action)
 
 - All pytest tests pass: `uv run pytest tests/`
-- All bats tests pass: see `.github/workflows/bash-tests.yml`
-- Container integration matrix is green: see `.github/workflows/installer-integration.yml`
+- All bats tests pass: run `tests/install/bash` locally

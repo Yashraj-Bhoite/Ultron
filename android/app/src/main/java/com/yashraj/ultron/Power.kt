@@ -8,6 +8,8 @@ import android.service.quicksettings.TileService
 /**
  * The kill switch: one tap and Ultron stops everything — no listening, no speaking, no call announcements,
  * no screen reading, no app control — until it's switched on again (app button or Quick Settings tile).
+ * It also switches the accessibility helper off in Android itself, because payment apps may refuse to work
+ * while one is enabled. Android only lets the owner switch it back on, by hand.
  */
 object Power {
     fun off(ctx: Context) = ctx.getSharedPreferences("ultron", Context.MODE_PRIVATE).getBoolean("killed", false)
@@ -19,6 +21,7 @@ object Power {
             Agent.cancel()
             CallAssistant.silence(ctx)
             WakeService.stop(ctx)
+            UltronAccess.switchOff()
         } else if (p.getBoolean("wake", true) &&
             ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             WakeService.start(ctx)

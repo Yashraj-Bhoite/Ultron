@@ -64,6 +64,15 @@
             </intent-filter>
         </activity>
 
+        <!-- "Accessibility helper is on" popup when a payment app opens -->
+        <activity
+            android:name=".PayGuardActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".NotifyService"
             android:exported="true"
