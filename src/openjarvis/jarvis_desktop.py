@@ -211,10 +211,14 @@ class Mouth:
         self.last_spoke = 0.0
         self.recent: deque[tuple[float, str]] = deque(maxlen=40)  # (time, sentence) Ultron said
         self._sapi = None
+        self.quick: set[str] = set()
         threading.Thread(target=self._synth, daemon=True, name="jarvis-voice").start()
         threading.Thread(target=self._loop, daemon=True, name="jarvis-mouth").start()
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, quick: bool = False) -> None:
+        """quick = use the PC's own voice at once (a ringing call can't wait for the online voice)."""
+        if quick:
+            self.quick.add(text)
         if re.search(r"[a-z0-9]", text, re.I):
             self.recent.append((time.time(), text))
             self.q.put((self.gen, text))
@@ -265,7 +269,9 @@ class Mouth:
             if gen != self.gen:
                 continue
             audio = None
-            if not self.s["private_voice"]:
+            quick = text in self.quick
+            self.quick.discard(text)
+            if not self.s["private_voice"] and not quick:
                 try:
                     audio = self._edge(text)
                 except Exception as exc:
@@ -826,12 +832,12 @@ class JarvisApp:
                             self.mouth.stop()  # a ringing phone beats whatever it was saying
                             self.conversing = True  # reply "answer"/"decline" without "Ultron"
                             self.last_heard = time.time()
-                        self.mouth.say(_persona(ev["text"]))
+                        self.mouth.say(_persona(ev["text"]), quick=ev.get("kind") == "call")
                         if self.icon is not None:
                             self.icon.notify(ev["text"][:250], "Ultron")
             except Exception:
                 pass
-            time.sleep(2)
+            time.sleep(1)
 
     def _toggle(self, key: str):
         def fn(_icon, _item):

@@ -21,9 +21,13 @@ const api = async (path, b) => {
   return new Promise((res) => { jobs[b.name] = res; });
 };
 const no = () => {};
-const live = new Function("WebSocket", "$", "api", "prefs", "store", "diag", "window", "navigator", "setInterval", "document", "NATIVE",
+// a fake phone whose microphone hears him before the connection is ready
+let node, dialled = [], answer = ""; const NATIVE = { action: (j) => { dialled.push(JSON.parse(j).name); return answer; } };
+class AudioContext { constructor() { this.audioWorklet = { addModule: async () => {} }; } createMediaStreamSource() { return { connect: no }; } async close() {} async suspend() {} }
+class AudioWorkletNode { constructor() { node = this; this.port = {}; setTimeout(() => this.port.onmessage({ data: new Float32Array(1280) }), 0); } }
+const live = new Function("WebSocket", "$", "api", "prefs", "store", "diag", "window", "navigator", "setInterval", "document", "NATIVE", "AudioContext", "AudioWorkletNode", "URL", "Blob",
   ...["wakeSession", "setState", "chime", "buzz", "logEvent", "toast", "sleepSession", "runAction", "touch", "add"], "awake", "R", "saidSinceLearn", "isKilled",
-  code + "\nreturn { live, liveConnect, liveCard, stopLive };")(WebSocket, $, api, {}, { history: [] }, {}, {}, {}, no, { body: { classList: { add: no, remove: no } } }, null,
+  code + "\nreturn { live, startLive, liveConnect, liveCard, stopLive };")(WebSocket, $, api, {}, { history: [] }, {}, {}, { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: no }] }) } }, no, { body: { classList: { add: no, remove: no } } }, NATIVE, AudioContext, AudioWorkletNode, { createObjectURL: no }, class {},
   no, no, no, no, no, no, no, no, no, no, () => false, {}, 0, () => false);
 const L = live.live, tools = (ws) => ws.sent.filter((m) => m.toolResponse).flatMap((m) => m.toolResponse.functionResponses);
 L.on = true; await live.liveConnect();
@@ -63,4 +67,15 @@ jobs.late({ result: "late result" }); await wait(5);
 assert.match(ws3.sent.at(-1).clientContent.turns[0].parts[0].text, /late result/); assert.equal(tools(ws3).length, 0);
 
 live.stopLive(true); await wait(5); assert.equal(L.ws, null); assert.equal(sockets.at(-1), ws3, "no reconnect after stopping");
+// calls: Gemini hears the phone's real answer, and a dialled call ends the voice session
+live.stopLive(true); refuse = () => false; await live.startLive(); let w = sockets.at(-1);
+const audio = (x) => x.sent.filter((m) => m.realtimeInput).length;
+node.port.onmessage({ data: new Float32Array(1280) });
+assert.equal(audio(w), 2, "what he said while connecting is sent too"); assert.equal(L.early.length, 0);
+assert.equal(w.sent[0].setup.realtimeInputConfig.automaticActivityDetection.silenceDurationMs, 500);
+const callTool = async (id, name) => { w.push({ toolCall: { functionCalls: [{ id, name: "phone_call" }] } }); await wait(5); jobs.phone_call({ result: "x", actions: [{ native: { type: "call", name } }] }); await wait(5); };
+answer = "?I found 2 people: Rahul Sharma or Rahul Office. Which one?"; await callTool("c1", "Rahul");
+assert.match(tools(w).at(-1).response.result, /Not done yet\. Ask him: I found 2 people/); assert.equal(L.on, true);
+answer = "Calling Rahul Sharma."; await callTool("c2", "Rahul Sharma");
+assert.equal(L.on, false); assert.deepEqual(dialled, ["Rahul", "Rahul Sharma"]);
 console.log("live voice tests ok");

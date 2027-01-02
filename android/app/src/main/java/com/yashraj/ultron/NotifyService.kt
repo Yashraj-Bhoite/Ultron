@@ -84,7 +84,7 @@ class NotifyService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val n = sbn.notification ?: return
         if (sbn.packageName == packageName) return
-        if (CallAssistant.onPosted(this, sbn.packageName, sbn.key, n)) return // incoming call: announce + voice answer
+        if (CallAssistant.onPosted(this, sbn.packageName, sbn.key, n, sbn.postTime)) return // incoming call: announce + voice answer
         if (sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (n.category in setOf(Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SERVICE, Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SYSTEM)) return
         val x: Bundle = n.extras ?: return

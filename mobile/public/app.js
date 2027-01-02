@@ -395,20 +395,19 @@ window.__ultronPower = (off) => { prefs.killed = off; savePrefs(); applyKilled(o
 document.addEventListener("visibilitychange", () => { if (!document.hidden && NATIVE?.killed) applyKilled(isKilled()); });
 
 // ---------------- Live voice (real-time, human-like) ----------------
-const live = { on: false, ws: null, mic: null, pctx: null, out: null, srcs: [], next: 0, said: "", reply: "", userEl: null, botEl: null, last: 0, pending: [], tried: [], running: new Map(), session: 0, handle: "", model: "", resumes: [], resuming: false, opening: null };
+const live = { on: false, ws: null, mic: null, pctx: null, out: null, srcs: [], next: 0, said: "", reply: "", userEl: null, botEl: null, last: 0, pending: [], tried: [], running: new Map(), session: 0, handle: "", model: "", resumes: [], resuming: false, opening: null, early: [] };
 const MIC_WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=1280){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.port.postMessage(o,[o.buffer]);this.b=[];this.n=0}}return true}}registerProcessor('ultron-mic',P)`;
 const b64of = (buf) => { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 const liveWanted = () => prefs.liveMode && "WebSocket" in window && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode;
 
 async function startLive() {
   if (live.on || isKilled()) return false;
-  live.on = true; live.tried = []; live.resumes = []; live.running.clear(); live.pending = []; live.handle = ""; live.last = Date.now();
+  live.on = true; live.tried = []; live.resumes = []; live.running.clear(); live.pending = []; live.early = []; live.handle = ""; live.last = Date.now();
   document.body.classList.add("live");
   NATIVE?.liveMode?.(true); NATIVE?.keepOn?.(true);
   wakeSession(); setState("thinking", "CONNECTING", "Live voice…");
   try {
-    await liveMic();           // mic first (permission prompt, if any)
-    await liveConnect();
+    await Promise.all([liveMic(), liveConnect()]); // together: what he says meanwhile is kept and sent once connected
     chime("wake"); buzz(15);
     setState("listening", "LIVE", "Talk naturally — I'm listening");
     logEvent("live: connected");
@@ -436,6 +435,7 @@ function liveOpen(cfg, model, handle = "") {
       systemInstruction: { parts: [{ text: cfg.system }] },
       tools: [{ functionDeclarations: tools }],
       inputAudioTranscription: {}, outputAudioTranscription: {},
+      realtimeInputConfig: { automaticActivityDetection: { silenceDurationMs: 500 } }, // answers sooner after he stops (default about 800)
       contextWindowCompression: { slidingWindow: {} },   // no 15-minute limit
       sessionResumption: handle ? { handle } : {},       // carry on after Google's connection limit
     } }));
@@ -498,10 +498,13 @@ async function liveMic() {
     const i16 = new Int16Array(f.length);
     for (let i = 0; i < f.length; i++) i16[i] = Math.max(-1, Math.min(1, f[i])) * 0x7fff;
     // Only words (liveMessage) keep the conversation open. Loudness used to, so a fan or traffic held the mic, screen and network on.
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64of(i16.buffer), mimeType: "audio/pcm;rate=16000" } } }));
+    const piece = JSON.stringify({ realtimeInput: { audio: { data: b64of(i16.buffer), mimeType: "audio/pcm;rate=16000" } } });
+    if (ws && ws.readyState === 1) { for (const p of live.early.splice(0)) ws.send(p); ws.send(piece); }
+    else { live.early.push(piece); if (live.early.length > 75) live.early.shift(); } // at most the last 6 s
   };
   src.connect(node);
   live.mic = { stream, ctx };
+  if (!live.on) { stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); live.mic = null; } // the connection failed meanwhile
 }
 
 function livePlay(b64) {
@@ -574,7 +577,11 @@ async function liveTool(fc) {
           live.pending.push(out.confirm); livePending();
           if (live.pending.length > 1) result = `${typeof result === "string" ? result : JSON.stringify(result)} (Another approval is waiting first: ${live.pending[0].summary}. Ask about that one before this.)`;
         }
-        (out.actions || []).forEach(liveAction);
+        for (const a of out.actions || []) {
+          // Gemini gets what really happened: dialled, not found, or several people to choose from.
+          if (NATIVE && /^(call|whatsapp|sms)$/.test(a.native?.type)) result = livePhoneAction(a) || result;
+          else liveAction(a);
+        }
       }
     }
   } catch (e) { result = `Error: ${e.message}`; }
@@ -609,6 +616,14 @@ async function liveApprove(ok) {
   (r.actions || []).forEach(liveAction);
   const next = live.pending[0];
   return (typeof r.reply === "string" ? r.reply : "Done.") + (next ? ` Next one waiting for his yes or no: ${next.summary}` : "");
+}
+function livePhoneAction(a) {
+  const r = String(NATIVE.action(JSON.stringify(a.native)) || "");
+  logEvent(`phone: ${r.slice(0, 50)}`);
+  if (r.startsWith("?")) return `Not done yet. Ask him: ${r.slice(1)} Then use the same tool again with the name he picks.`;
+  if (r.startsWith("!")) return `Not done: ${r.slice(1)}`;
+  if (a.native.type === "call") { add("model", r); stopLive(true); } // the call needs the microphone and speaker now
+  return r;
 }
 function liveAction(a) {
   // These need the microphone, camera or screen: leave live mode first, then hand over.
@@ -713,6 +728,14 @@ function playLastSong(text) {
   return false;
 }
 
+// Several people match a name: ask, remember the question, and keep listening for the answer.
+async function askWho(question) {
+  store.history = [...store.history, { role: "model", text: question }];
+  add("model", question); wakeSession();
+  await say(question);
+  touch(); if (NATIVE) listenSoon();
+}
+
 function runAction(a) {
   if (a.song) return void songFlow();
   if (a.camera) return void lookFlow(a.question);
@@ -743,9 +766,10 @@ function runAction(a) {
   }
   if (a.native) {
     if (NATIVE) {
-      const r = String(NATIVE.action(JSON.stringify(a.native)) || "");
-      if (r.startsWith("!")) { add("model", r.slice(1), { err: true }); say(r.slice(1)); }
-      return;
+      const r = String(NATIVE.action(JSON.stringify(a.native)) || ""), msg = r.replace(/^[!?]/, "");
+      if (r.startsWith("!")) { add("model", msg, { err: true }); say(msg); }
+      else if (r.startsWith("?")) askWho(msg);
+      return r;
     }
     if (a.native.type === "navigate") return void openUrl(`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(a.native.place)}`, true);
     return toast("That works in the Ultron Android app");
@@ -1091,6 +1115,14 @@ async function ask(text) {
     }
     const out = await api("/api/chat", { message: text, history, phone, prefs: { style: prefs.style, lang: prefs.lang, brain: prefs.brain, title: prefs.title } });
     typing(false);
+    // Calls dial at once instead of after a spoken sentence; the phone itself says who, or asks which person.
+    const dial = NATIVE && !out.confirm && (out.actions || []).length === 1 && out.actions[0].native?.type === "call";
+    if (dial) {
+      store.history = [...store.history, { role: "user", text }]; busy = false; nativeTurn = false;
+      const r = String(runAction(out.actions[0]) || "");
+      if (!/^[!?]/.test(r)) { store.history = [...store.history, { role: "model", text: r }]; add("model", r); sleepSession(true); NATIVE.idle(); }
+      return;
+    }
     store.history = [...store.history, { role: "user", text }, { role: "model", text: out.reply }];
     if (out.model) { diag.model = out.model; diag.ms = `${(out.ms / 1000).toFixed(1)} s`; diag.tools = (out.tools || []).join(", ") || "none"; }
     add("model", out.reply, { err: out.error, animate: true, meta: out.model ? `${out.model} · ${diag.ms}` : "" });
